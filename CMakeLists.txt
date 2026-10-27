@@ -33,30 +33,6 @@ project(Kardium_Arcade C CXX ASM)
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
 
-# Add executable. Default name is the project name, version 0.1
-
-add_executable(Kardium_Arcade Kardium_Arcade.c )
-
-pico_set_program_name(Kardium_Arcade "Kardium_Arcade")
-pico_set_program_version(Kardium_Arcade "0.1")
-
-# Modify the below lines to enable/disable output over UART/USB
-pico_enable_stdio_uart(Kardium_Arcade 0)
-pico_enable_stdio_usb(Kardium_Arcade 0)
-
-# Add the standard library to the build
-target_link_libraries(Kardium_Arcade
-        pico_stdlib)
-
-# Add the standard include files to the build
-target_include_directories(Kardium_Arcade PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}
-)
-
-# Add any user requested libraries
-target_link_libraries(Kardium_Arcade 
-        
-        )
-
-pico_add_extra_outputs(Kardium_Arcade)
+add_subdirectory(console)     # receiver: build/console/console.uf2
+add_subdirectory(controller)  # senders:  build/controller/controller_p1.uf2, controller_p2.uf2
 
