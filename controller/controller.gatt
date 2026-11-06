@@ -1,0 +1,27 @@
+//GATT = the rules for organizing the server's data into a table: services (groups) containing characterstics (pieces of data)
+//Charactersic: piece of data with a value, name and properties (READ, WRITE, NOTIFY)
+//Service: groups the data into one place with a name (like a folder with files)
+//GAP layer: how devices find each other and connect (advertisement)
+//GAP service: in .gatt file, required by BT specs. Holds basic facts about device, mainly name. 
+//            Called GAP service because GAP layer rules says every device must provide one, but it is still a normal GATT service
+
+// ---Required: GAP service
+
+PRIMARY_SERVICE, GAP_SERVICE  
+CHARACTERISTIC, GAP_DEVICE_NAME, READ, "Kardium Controller" 
+//PRIMARY_SERVICE = start new service here
+//charactersitc: add one piece of data to service above. gapdevicename: built in name for standard device name type (UUID 0x2A00)
+
+// ---Required: GAP service
+
+PRIMARY_SERVICE, GATT_SERVICE
+CHARACTERISTIC, GATT_DATABASE_HASH, READ,      
+//no value on purpose, script calculates for me (16 byte fingerprint of whole table)
+
+PRIMARY_SERVICE, dfe606ff-d357-4294-8ab3-9a76254dfeec 
+CHARACTERISTIC, dfe607ff-d357-4294-8ab3-9a76254dfeec, DYNAMIC | READ | NOTIFY, 
+//NOTIFY: gives console (client) option to write to CCCD to turn notifications on. this means client does not have to continue to request buttons that did not even change
+
+//custom service with random generated 16 byte (128 bit) ID
+//DYNAMIC = no value stored in table, because button state changes, so BTstack calls my code when client wants to read
+

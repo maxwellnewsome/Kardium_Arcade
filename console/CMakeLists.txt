@@ -13,4 +13,7 @@ target_link_libraries(console
         pico_cyw43_arch_none
 )
 
+target_compile_options(console    PRIVATE -Wall -Wextra)
+target_include_directories(console PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_SOURCE_DIR})
+
 pico_add_extra_outputs(console)
