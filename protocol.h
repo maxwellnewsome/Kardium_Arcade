@@ -10,4 +10,4 @@
 
 typedef struct __attribute__((packed)){
     uint8_t buttons;
-}controller_input_t;
+}Controller_input_t;
