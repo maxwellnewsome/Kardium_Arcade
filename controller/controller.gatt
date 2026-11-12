@@ -25,3 +25,6 @@ CHARACTERISTIC, dfe607ff-d357-4294-8ab3-9a76254dfeec, DYNAMIC | READ | NOTIFY,
 //custom service with random generated 16 byte (128 bit) ID
 //DYNAMIC = no value stored in table, because button state changes, so BTstack calls my code when client wants to read
 
+
+// Output: console -> controller (onboard LED). WRITE_WITHOUT_RESPONSE = console may write, no reply sent
+CHARACTERISTIC, dfe608ff-d357-4294-8ab3-9a76254dfeec, DYNAMIC | WRITE_WITHOUT_RESPONSE,

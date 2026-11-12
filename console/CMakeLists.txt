@@ -1,4 +1,4 @@
-# Main console (receiver)
+# Main console (receiver): GATT client, connects to both controllers
 
 add_executable(console main.c)
 
@@ -10,7 +10,9 @@ pico_enable_stdio_usb(console 0)
 
 target_link_libraries(console
         pico_stdlib
-        pico_cyw43_arch_none
+        pico_cyw43_arch_none     # radio chip driver
+        pico_btstack_ble         # L2CAP, SMP, ATT, GATT client, GAP
+        pico_btstack_cyw43       # HCI transport between the chips
 )
 
 target_compile_options(console    PRIVATE -Wall -Wextra)

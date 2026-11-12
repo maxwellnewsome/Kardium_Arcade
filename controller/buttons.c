@@ -8,6 +8,7 @@
 
 static const uint8_t INPUT_PINS[] = {2,5,4,3,18}; //left, right, jump, crouch, shoot
 
+
 void buttons_init(void){
     for(uint i = 0; i < PIN_AMOUNT; i++){
         gpio_init(INPUT_PINS[i]);
