@@ -1,6 +1,6 @@
 # Main console (receiver): GATT client, connects to both controllers
 
-add_executable(console main.c)
+add_executable(console main.c game.c display.c)
 
 pico_set_program_name(console "Kardium Arcade Console")
 pico_set_program_version(console "0.1")
