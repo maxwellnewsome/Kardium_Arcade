@@ -43,4 +43,5 @@
 // ---------------- Effects ----------------
 #define COL_OUTLINE      KA_RGB(0, 0, 0)        // 1 px outline around fighters
 #define COL_SPARK        KA_RGB(255, 224, 64)
+#define COL_SPOTLIGHT    KA_RGB(96, 96, 128)    // victory screen light cone (dithered)
 #define COL_SNOW         COL_WHITE

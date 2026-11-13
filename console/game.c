@@ -425,7 +425,7 @@ static void draw_victory(void)
     for (int y = 0; y < 214; y++) {
         int half = 18 + y / 4;
         for (int x = DISPLAY_WIDTH / 2 - half + (y & 1); x < DISPLAY_WIDTH / 2 + half; x += 2) {
-            gfx_pixel(x, y, KA_RGB(96, 96, 128));
+            gfx_pixel(x, y, COL_SPOTLIGHT);
         }
     }
     gfx_rect(DISPLAY_WIDTH / 2 - 50, 212, 100, 8, COL_SLATE);   // podium
