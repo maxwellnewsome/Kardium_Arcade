@@ -1,27 +1,10 @@
 // console/game_art.h
-// Character roster and fighter sprites. Placeholder art: swap the sprite rows and
-// palettes in game_art.c without touching game logic.
+// The character roster and how fighters are drawn. Pixels come from game_assets.h.
 
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-
-#define NUM_CHARACTERS 4
-
-// Sprite size in pixels (at scale 1). Gameplay hitboxes live in game_internal.h.
-#define FIGHTER_SPR_W 16
-#define FIGHTER_SPR_H 20
-// Where the blaster muzzle sits in the (right-facing) sprite, for spawning bullets
-#define FIGHTER_MUZZLE_X 16
-#define FIGHTER_MUZZLE_Y 8
-
-typedef enum {
-    POSE_STAND,
-    POSE_RUN1,
-    POSE_RUN2,
-    POSE_JUMP,
-    NUM_POSES,
-} pose_t;
+#include "game_assets.h"
 
 typedef enum {
     FIGHTER_NORMAL,  // regular colors
@@ -30,13 +13,18 @@ typedef enum {
 } fighter_tint_t;
 
 typedef struct {
-    const char *name;    // short, shown on HUD
-    const char *title;   // one-line description on the select screen
+    const char *name;     // shown on HUD and menus
+    const char *weapon;   // what they throw
 } character_info_t;
 
 extern const character_info_t g_characters[NUM_CHARACTERS];
 
-// Draw a fighter with its top-left at (x, y). facing_left mirrors the sprite.
-// alt picks the second palette (used for player 2 in a mirror match).
-void art_draw_fighter(int x, int y, int character, bool alt, pose_t pose,
-                      bool facing_left, int scale, fighter_tint_t tint);
+void art_init(void);                     // builds the color lookup tables below
+const uint8_t *art_lut_grey(void);       // color -> grey of the same brightness
+const uint8_t *art_lut_dim(int level);   // color -> darker; level 1 (slight) .. 3 (very dark)
+
+// Draw a fighter standing with its feet at (feet_x, feet_y). Every frame faces right;
+// facing_left mirrors it. outline is the border color around the silhouette (one sprite
+// pixel thick). scale 1 in the fight; menus draw the same pixel sprite bigger.
+void art_draw_fighter(int feet_x, int feet_y, int character, anim_t anim,
+                      bool facing_left, fighter_tint_t tint, uint8_t outline, int scale);

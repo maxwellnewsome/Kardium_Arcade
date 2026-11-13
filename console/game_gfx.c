@@ -85,14 +85,6 @@ void gfx_clear(uint8_t color)
     memset(fb_ptr, color, W * H);
 }
 
-void gfx_rows(int y0, int y1, uint8_t color)
-{
-    if (y0 < 0) y0 = 0;
-    if (y1 > H) y1 = H;
-    if (y0 >= y1) return;
-    memset(&fb_ptr[y0 * W], color, (size_t)((y1 - y0) * W));
-}
-
 void gfx_pixel(int x, int y, uint8_t color)
 {
     if ((unsigned)x < W && (unsigned)y < H) fb_ptr[y * W + x] = color;
@@ -118,30 +110,42 @@ void gfx_frame(int x, int y, int w, int h, int t, uint8_t color)
     gfx_rect(x + w - t, y + t, t, h - 2 * t, color);
 }
 
-void gfx_circle(int cx, int cy, int r, uint8_t color)
+void gfx_image(const uint8_t *src, const uint8_t *lut)
 {
-    // Walk dy outward; dx only ever shrinks, so no sqrt needed
-    int dx = r;
-    for (int dy = 0; dy <= r; dy++) {
-        while (dx > 0 && dx * dx + dy * dy > r * r) dx--;
-        gfx_rect(cx - dx, cy - dy, 2 * dx + 1, 1, color);
-        if (dy) gfx_rect(cx - dx, cy + dy, 2 * dx + 1, 1, color);
+    if (!lut) {
+        memcpy(fb_ptr, src, W * H);
+        return;
+    }
+    for (int i = 0; i < W * H; i++) fb_ptr[i] = lut[src[i]];
+}
+
+void gfx_blit(int x, int y, const sprite_t *s, bool flip, int scale, const uint8_t *lut)
+{
+    if (x >= W || y >= H || x + s->w * scale <= 0 || y + s->h * scale <= 0) return;
+    for (int r = 0; r < s->h; r++) {
+        int py = y + r * scale;
+        if (py >= H || py + scale <= 0) continue;
+        const uint8_t *row = &s->px[r * s->w];
+        for (int c = 0; c < s->w; c++) {
+            uint8_t color = row[c];
+            if (color == SPR_TRANSPARENT) continue;
+            if (lut) color = lut[color];
+            int px = x + (flip ? (s->w - 1 - c) : c) * scale;
+            if (scale == 1) gfx_pixel(px, py, color);
+            else            gfx_rect(px, py, scale, scale, color);
+        }
     }
 }
 
-void gfx_sprite(int x, int y, const char *const *rows, int w, int h,
-                const sprite_lut_t lut, bool flip, int scale)
+void gfx_blit_solid(int x, int y, const sprite_t *s, bool flip, int scale, uint8_t color)
 {
-    for (int r = 0; r < h; r++) {
-        const char *row = rows[r];
-        int py = y + r * scale;
-        if (py >= H || py + scale <= 0) continue;
-        for (int c = 0; c < w; c++) {
-            int16_t color = lut[(unsigned char)row[c] & 127];
-            if (color < 0) continue;
-            int px = x + (flip ? (w - 1 - c) : c) * scale;
-            if (scale == 1) gfx_pixel(px, py, (uint8_t)color);
-            else            gfx_rect(px, py, scale, scale, (uint8_t)color);
+    for (int r = 0; r < s->h; r++) {
+        const uint8_t *row = &s->px[r * s->w];
+        for (int c = 0; c < s->w; c++) {
+            if (row[c] == SPR_TRANSPARENT) continue;
+            int px = x + (flip ? (s->w - 1 - c) : c) * scale;
+            if (scale == 1) gfx_pixel(px, y + r, color);
+            else            gfx_rect(px, y + r * scale, scale, scale, color);
         }
     }
 }

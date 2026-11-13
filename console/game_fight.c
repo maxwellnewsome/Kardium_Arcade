@@ -11,18 +11,18 @@
 #include "game_gfx.h"
 #include "game_internal.h"
 
-#define MAX_BULLETS      12
-#define MAX_SPARKS       32
+#define MAX_BULLETS       12
+#define MAX_SPARKS        32
 
-#define INTRO_FRAMES     60     // "ROUND n" shown, nobody can act
+#define INTRO_FRAMES      60    // "ROUND n" shown, nobody can act
 #define FIGHT_TEXT_FRAMES 40    // "FIGHT!" stays up this long once play starts
-#define KO_FRAMES        60     // "K.O." with the loser flying
-#define BANNER_FRAMES    120    // "PLAYER n WINS ROUND m"
+#define KO_FRAMES         60    // "K.O." with the loser flying
+#define BANNER_FRAMES     120   // "PLAYER n WINS ROUND m"
 
 typedef enum { FS_INTRO, FS_PLAY, FS_KO, FS_BANNER, FS_DONE } fight_phase_t;
 
 typedef struct {
-    int16_t x, y;
+    int16_t x, y;           // top-left of the projectile sprite
     int8_t  vx;
     uint8_t owner;
     bool    active;
@@ -37,7 +37,7 @@ typedef struct {
 static struct {
     int           stage;
     int           chars[NUM_PLAYERS];
-    bool          alt[NUM_PLAYERS];
+    bool          mirror;         // both picked the same character: outline each in their player color
     fighter_t     f[NUM_PLAYERS];
     bullet_t      bullets[MAX_BULLETS];
     spark_t       sparks[MAX_SPARKS];
@@ -52,11 +52,11 @@ static struct {
 
 // ---------------- Fighter physics ----------------
 
-void fighter_reset(fighter_t *f, int x_px, int8_t facing)
+void fighter_reset(fighter_t *f, int feet_x, int feet_y, int8_t facing)
 {
     *f = (fighter_t){0};
-    f->x = TO_FP(x_px);
-    f->y = TO_FP(STAGE_FLOOR_Y);
+    f->x = TO_FP(feet_x - PLAYER_W / 2);
+    f->y = TO_FP(feet_y);
     f->facing = facing;
     f->on_ground = f->on_solid = true;
     f->coyote = COYOTE_FRAMES;
@@ -122,6 +122,26 @@ void fighter_physics(fighter_t *f, const stage_t *s, uint8_t held, uint8_t press
     else if (f->coyote) f->coyote--;
 }
 
+static int feet_x(const fighter_t *f) { return FROM_FP(f->x) + PLAYER_W / 2; }
+
+static anim_t fighter_anim(const fighter_t *f)
+{
+    if (!f->on_ground) return f->vy < 0 ? ANIM_JUMP_UP : ANIM_JUMP_DOWN;
+    if (f->moving)     return ((f->anim >> 3) & 1) ? ANIM_RUN2 : ANIM_RUN1;
+    if (f->shoot_pose) return ANIM_SHOOT;
+    return ANIM_IDLE;
+}
+
+// Where the muzzle of the current frame is on screen
+static void muzzle_point(const fighter_t *f, int character, int *mx, int *my)
+{
+    const sprite_t *s = &g_char_art[character].frames[fighter_anim(f)];
+    bool left = f->facing < 0;
+    int x = feet_x(f) - (left ? (s->w - 1 - s->ax) : s->ax);
+    *mx = x + (left ? (s->w - 1 - s->mx) : s->mx);
+    *my = FROM_FP(f->y) - s->h + s->my;
+}
+
 // ---------------- Effects ----------------
 
 static void spawn_sparks(int x, int y, int dir, int count, uint8_t color)
@@ -162,15 +182,17 @@ static void try_shoot(int p, uint8_t held)
     for (int i = 0; i < MAX_BULLETS; i++) {
         bullet_t *b = &F.bullets[i];
         if (b->active) continue;
-        int spr_x = FROM_FP(f->x) - (FIGHTER_SPR_W - PLAYER_W) / 2;
-        int spr_y = FROM_FP(f->y) - FIGHTER_SPR_H;
-        b->x = (int16_t)(f->facing > 0 ? spr_x + FIGHTER_MUZZLE_X : spr_x + FIGHTER_SPR_W - FIGHTER_MUZZLE_X - BULLET_W);
-        b->y = (int16_t)(spr_y + FIGHTER_MUZZLE_Y - BULLET_H / 2);
+        f->shoot_pose = SHOOT_POSE_FRAMES;                   // set first so the muzzle is the shoot frame's
+        const sprite_t *proj = &g_char_art[F.chars[p]].projectile;
+        int mx, my;
+        muzzle_point(f, F.chars[p], &mx, &my);
+        b->x = (int16_t)(f->facing > 0 ? mx : mx - proj->w);
+        b->y = (int16_t)(my - proj->h / 2);
         b->vx = (int8_t)(f->facing * BULLET_SPEED);
         b->owner = (uint8_t)p;
         b->active = true;
         f->cooldown = SHOOT_COOLDOWN;
-        f->muzzle = 4;
+        f->muzzle = 5;
         return;
     }
 }
@@ -185,15 +207,17 @@ static void update_bullets(bool hits_enabled)
     for (int i = 0; i < MAX_BULLETS; i++) {
         bullet_t *b = &F.bullets[i];
         if (!b->active) continue;
+        const sprite_t *proj = &g_char_art[F.chars[b->owner]].projectile;
         b->x = (int16_t)(b->x + b->vx);
-        if (b->x + BULLET_W < 0 || b->x >= DISPLAY_WIDTH) { b->active = false; continue; }
+        if (b->x + proj->w < 0 || b->x >= DISPLAY_WIDTH) { b->active = false; continue; }
         if (!hits_enabled) continue;
 
         int target = 1 - b->owner;
         fighter_t *t = &F.f[target];
         if (t->invuln || t->hp == 0) continue;
         int tx = FROM_FP(t->x), ty = FROM_FP(t->y) - PLAYER_H;
-        if (!overlaps(b->x, b->y, BULLET_W, BULLET_H, tx, ty, PLAYER_W, PLAYER_H)) continue;
+        // projectile hitbox is its sprite minus a 1 px margin, so near-misses stay misses
+        if (!overlaps(b->x + 1, b->y + 1, proj->w - 2, proj->h - 2, tx, ty, PLAYER_W, PLAYER_H)) continue;
 
         b->active = false;
         t->hp--;
@@ -201,8 +225,7 @@ static void update_bullets(bool hits_enabled)
         t->hurt = HURT_FLASH_FRAMES;
         int dir = b->vx > 0 ? 1 : -1;
         t->kb_vx = dir * KNOCKBACK;
-        spawn_sparks(b->vx > 0 ? b->x + BULLET_W : b->x, b->y + 1, dir, 8,
-                     b->owner == 0 ? COL_BULLET_P1 : COL_BULLET_P2);
+        spawn_sparks(b->vx > 0 ? b->x + proj->w : b->x, b->y + proj->h / 2, dir, 10, COL_SPARK);
     }
 }
 
@@ -211,22 +234,22 @@ static void update_bullets(bool hits_enabled)
 static void start_round(void)
 {
     const stage_t *s = &g_stages[F.stage];
-    fighter_reset(&F.f[0], s->spawn_x[0], 1);
-    fighter_reset(&F.f[1], s->spawn_x[1], -1);
+    fighter_reset(&F.f[0], s->spawn_x[0], s->plats[0].y, 1);
+    fighter_reset(&F.f[1], s->spawn_x[1], s->plats[0].y, -1);
     for (int i = 0; i < MAX_BULLETS; i++) F.bullets[i].active = false;
     for (int i = 0; i < MAX_SPARKS; i++)  F.sparks[i].life = 0;
     F.phase = FS_INTRO;
     F.timer = 0;
 }
 
-void fight_begin(int stage, const int chars[NUM_PLAYERS], const bool alt[NUM_PLAYERS])
+void fight_begin(int stage, const int chars[NUM_PLAYERS])
 {
     F.stage = stage;
     for (int p = 0; p < NUM_PLAYERS; p++) {
         F.chars[p] = chars[p];
-        F.alt[p] = alt[p];
         F.wins[p] = 0;
     }
+    F.mirror = chars[0] == chars[1];
     F.round = 1;
     F.match_winner = -1;
     F.round_winner = -1;
@@ -269,10 +292,11 @@ void fight_update(void)
         uint8_t pressed = can_act ? input_pressed(p) : 0;
 
         fighter_physics(f, s, held, pressed);
-        if (f->cooldown) f->cooldown--;
-        if (f->invuln)   f->invuln--;
-        if (f->hurt)     f->hurt--;
-        if (f->muzzle)   f->muzzle--;
+        if (f->cooldown)   f->cooldown--;
+        if (f->invuln)     f->invuln--;
+        if (f->hurt)       f->hurt--;
+        if (f->muzzle)     f->muzzle--;
+        if (f->shoot_pose) f->shoot_pose--;
         if (can_act) try_shoot(p, held);
     }
     update_bullets(controls);
@@ -308,34 +332,35 @@ void fight_update(void)
 bool fight_finished(void)    { return F.phase == FS_DONE; }
 int  fight_winner(void)      { return F.match_winner; }
 int  fight_round_wins(int p) { return (p >= 0 && p < NUM_PLAYERS) ? F.wins[p] : 0; }
+int  fight_stage(void)       { return F.stage; }
 
 // ---------------- Drawing ----------------
+
+static uint8_t player_color(int p) { return p == 0 ? COL_P1 : COL_P2; }
 
 static void draw_fighter(int p)
 {
     const fighter_t *f = &F.f[p];
     fighter_tint_t tint = FIGHTER_NORMAL;
-    if (f->hp == 0)        tint = f->hurt ? FIGHTER_FLASH : FIGHTER_DIM;
-    else if (f->hurt)      tint = FIGHTER_FLASH;
+    if (f->hp == 0)   tint = f->hurt ? FIGHTER_FLASH : FIGHTER_DIM;
+    else if (f->hurt) tint = FIGHTER_FLASH;
     else if (f->invuln && (f->invuln & 4)) return;          // blink while invulnerable
 
-    pose_t pose = POSE_STAND;
-    if (!f->on_ground)  pose = POSE_JUMP;
-    else if (f->moving) pose = ((f->anim >> 3) & 1) ? POSE_RUN2 : POSE_RUN1;
+    int fx = feet_x(f), fy = FROM_FP(f->y);
+    art_draw_fighter(fx, fy, F.chars[p], fighter_anim(f), f->facing < 0, tint,
+                     F.mirror ? player_color(p) : COL_OUTLINE, 1);
 
-    int spr_x = FROM_FP(f->x) - (FIGHTER_SPR_W - PLAYER_W) / 2;
-    int spr_y = FROM_FP(f->y) - FIGHTER_SPR_H;
-    art_draw_fighter(spr_x, spr_y, F.chars[p], F.alt[p], pose, f->facing < 0, 1, tint);
-
-    if (f->muzzle) {
-        int mx = f->facing > 0 ? spr_x + FIGHTER_MUZZLE_X : spr_x + FIGHTER_SPR_W - FIGHTER_MUZZLE_X - 4;
-        gfx_rect(mx, spr_y + FIGHTER_MUZZLE_Y - 2, 4, 5, COL_MUZZLE);
-        gfx_rect(mx + 1, spr_y + FIGHTER_MUZZLE_Y - 1, 2, 3, COL_WHITE);
+    if (f->muzzle && f->hp) {
+        int mx, my;
+        muzzle_point(f, F.chars[p], &mx, &my);
+        const sprite_t *fl = &g_spr_muzzle_flash;
+        gfx_blit(mx - fl->w / 2 + f->facing * 2, my - fl->h / 2, fl, f->facing < 0, 1, NULL);
     }
 
-    // Small player tag above the head so P1/P2 are clear in mirror matches
-    gfx_text_centered(spr_x + FIGHTER_SPR_W / 2, spr_y - 9, p == 0 ? "P1" : "P2",
-                      p == 0 ? COL_P1 : COL_P2, 1);
+    // Player tag above the head
+    const sprite_t *s = &g_char_art[F.chars[p]].frames[fighter_anim(f)];
+    int ty = fy - s->h - 10;
+    gfx_text_centered_shadow(fx, ty, p == 0 ? "P1" : "P2", player_color(p), COL_TEXT_SHADOW, 1);
 }
 
 static void draw_bullets(void)
@@ -343,11 +368,7 @@ static void draw_bullets(void)
     for (int i = 0; i < MAX_BULLETS; i++) {
         const bullet_t *b = &F.bullets[i];
         if (!b->active) continue;
-        uint8_t c = b->owner == 0 ? COL_BULLET_P1 : COL_BULLET_P2;
-        int tail = b->vx > 0 ? b->x - 4 : b->x + BULLET_W;
-        gfx_rect(tail, b->y + 1, 4, 1, c);                   // trail
-        gfx_rect(b->x, b->y, BULLET_W, BULLET_H, c);
-        gfx_rect(b->x + 1, b->y + 1, BULLET_W - 2, 1, COL_BULLET_CORE);
+        gfx_blit(b->x, b->y, &g_char_art[F.chars[b->owner]].projectile, b->vx < 0, 1, NULL);
     }
 }
 
@@ -361,54 +382,66 @@ static void draw_sparks(void)
     }
 }
 
-#define HP_SEG_W 18
-#define HP_SEG_H 6
-#define HP_GAP   2
-#define HP_BAR_W (MAX_HP * HP_SEG_W + (MAX_HP - 1) * HP_GAP)
+#define HUD_W     124
+#define HUD_H     30
+#define HP_SEG_W  15
+#define HP_SEG_H  5
+#define HP_GAP    2
 
+// Slate card per player: face, name, health segments, round pips. P2's card mirrors P1's.
 static void draw_player_hud(int p)
 {
     const fighter_t *f = &F.f[p];
+    const character_art_t *art = &g_char_art[F.chars[p]];
     bool right = p == 1;
-    int x0 = right ? DISPLAY_WIDTH - 6 - HP_BAR_W : 6;
-    uint8_t pc = right ? COL_P2 : COL_P1;
+    uint8_t pc = player_color(p);
+    int x0 = right ? DISPLAY_WIDTH - 3 - HUD_W : 3;
 
-    char label[16];
-    snprintf(label, sizeof label, "%s %s", right ? "P2" : "P1", g_characters[F.chars[p]].name);
-    int lx = right ? DISPLAY_WIDTH - 6 - gfx_text_width(label, 1) : 6;
-    gfx_text_shadow(lx, 4, label, pc, COL_TEXT_SHADOW, 1);
+    gfx_rect(x0, 3, HUD_W, HUD_H, COL_SLATE);
+    gfx_frame(x0, 3, HUD_W, HUD_H, 1, COL_SLATE_EDGE);
+    gfx_rect(x0, 3, HUD_W, 1, pc);
 
-    gfx_rect(x0 - 1, 13, HP_BAR_W + 2, HP_SEG_H + 2, COL_BLACK);
-    for (int i = 0; i < MAX_HP; i++) {
-        // P2's bar drains from the inside (screen center) outward, mirroring P1
-        int seg = right ? (MAX_HP - 1 - i) : i;
-        int sx = x0 + seg * (HP_SEG_W + HP_GAP);
-        uint8_t c = COL_HP_EMPTY;
-        if (i < f->hp) c = f->hp <= 2 ? COL_HP_LOW : COL_HP_FULL;
-        gfx_rect(sx, 14, HP_SEG_W, HP_SEG_H, c);
+    int face_x = right ? x0 + HUD_W - 5 - art->face.w : x0 + 5;
+    gfx_rect(face_x - 1, 7, art->face.w + 2, art->face.h + 2, pc);
+    gfx_blit(face_x, 8, &art->face, false, 1, f->hp ? NULL : art_lut_grey());
+
+    int info_x = right ? x0 + 5 : face_x + art->face.w + 5;
+    int info_r = right ? face_x - 5 : x0 + HUD_W - 5;
+    const char *name = g_characters[F.chars[p]].name;
+    gfx_text(right ? info_r - gfx_text_width(name, 1) : info_x, 8, name, pc, 1);
+
+    // Round pips on the outer side of the name row
+    for (int i = 0; i < ROUNDS_TO_WIN; i++) {
+        int px = right ? info_x + i * 8 : info_r - 6 - i * 8;
+        gfx_rect(px, 8, 6, 6, COL_BLACK);
+        gfx_rect(px + 1, 9, 4, 4, i < F.wins[p] ? COL_PIP_ON : COL_PIP_OFF);
     }
 
-    // Round-win pips under the bar
-    for (int i = 0; i < ROUNDS_TO_WIN; i++) {
-        int px = right ? DISPLAY_WIDTH - 6 - 6 - i * 9 : 6 + i * 9;
-        gfx_rect(px, 23, 6, 6, COL_BLACK);
-        gfx_rect(px + 1, 24, 4, 4, i < F.wins[p] ? COL_PIP_ON : COL_PIP_OFF);
+    // Health segments drain toward the outside edge of the screen
+    int bar_w = MAX_HP * HP_SEG_W + (MAX_HP - 1) * HP_GAP;
+    int bar_x = right ? info_r - bar_w : info_x;
+    gfx_rect(bar_x - 1, 19, bar_w + 2, HP_SEG_H + 2, COL_BLACK);
+    for (int i = 0; i < MAX_HP; i++) {
+        int seg = right ? i : (MAX_HP - 1 - i);
+        int sx = bar_x + seg * (HP_SEG_W + HP_GAP);
+        uint8_t c = COL_HP_EMPTY;
+        if (i < f->hp) c = f->hp <= 2 ? COL_HP_LOW : COL_HP_FULL;
+        gfx_rect(sx, 20, HP_SEG_W, HP_SEG_H, c);
     }
 }
 
 static void draw_banner(const char *line1, uint8_t c1, const char *line2, uint8_t c2)
 {
-    gfx_rect(0, 92, DISPLAY_WIDTH, 56, COL_BANNER);
-    gfx_rect(0, 92, DISPLAY_WIDTH, 2, c1);
-    gfx_rect(0, 146, DISPLAY_WIDTH, 2, c1);
+    gfx_rect(0, 92, DISPLAY_WIDTH, 56, COL_SLATE);
+    gfx_rect(0, 92, DISPLAY_WIDTH, 2, COL_KARDIUM_RED);
+    gfx_rect(0, 146, DISPLAY_WIDTH, 2, COL_KARDIUM_RED);
     gfx_text_centered_shadow(DISPLAY_WIDTH / 2, line2 ? 100 : 110, line1, c1, COL_TEXT_SHADOW, 2);
     if (line2) gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 124, line2, c2, COL_TEXT_SHADOW, 2);
 }
 
 void fight_draw(void)
 {
-    uint32_t frame = game_frame();
-    stage_draw(F.stage, frame);
+    stage_draw(F.stage, game_frame(), NULL);
     draw_bullets();
     // Loser drawn first during KO so the winner stays on top
     for (int p = 0; p < NUM_PLAYERS; p++) if (F.f[p].hp == 0) draw_fighter(p);
@@ -421,8 +454,10 @@ void fight_draw(void)
     char buf[32];
     bool final_round = F.wins[0] == ROUNDS_TO_WIN - 1 && F.wins[1] == ROUNDS_TO_WIN - 1;
     if (final_round) snprintf(buf, sizeof buf, "FINAL");
-    else             snprintf(buf, sizeof buf, "ROUND %d", F.round);
-    gfx_text_centered(DISPLAY_WIDTH / 2, 4, buf, COL_TEXT_DIM, 1);
+    else             snprintf(buf, sizeof buf, "RD %d", F.round);
+    gfx_rect(DISPLAY_WIDTH / 2 - 20, 3, 40, 13, COL_SLATE);
+    gfx_frame(DISPLAY_WIDTH / 2 - 20, 3, 40, 13, 1, COL_SLATE_EDGE);
+    gfx_text_centered(DISPLAY_WIDTH / 2, 6, buf, COL_TEXT, 1);
 
     switch (F.phase) {
         case FS_INTRO:
@@ -432,12 +467,12 @@ void fight_draw(void)
             break;
         case FS_PLAY:
             if (F.timer < FIGHT_TEXT_FRAMES) {
-                gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 92, "FIGHT!", COL_RED, COL_TEXT_SHADOW, 5);
+                gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 92, "FIGHT!", COL_KARDIUM_RED, COL_TEXT_SHADOW, 5);
             }
             break;
         case FS_KO:
             gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 88, F.round_winner < 0 ? "DOUBLE K.O." : "K.O.",
-                                     COL_RED, COL_TEXT_SHADOW, F.round_winner < 0 ? 3 : 6);
+                                     COL_KARDIUM_RED, COL_TEXT_SHADOW, F.round_winner < 0 ? 3 : 6);
             break;
         case FS_BANNER:
         case FS_DONE:
@@ -445,16 +480,18 @@ void fight_draw(void)
                 draw_banner("DRAW!", COL_HIGHLIGHT, "ROUND REPLAYS", COL_TEXT);
             } else {
                 char l1[24], l2[24];
-                snprintf(l1, sizeof l1, "PLAYER %d", F.round_winner + 1);
+                if (F.mirror) snprintf(l1, sizeof l1, "PLAYER %d", F.round_winner + 1);
+                else          snprintf(l1, sizeof l1, "%s", g_characters[F.chars[F.round_winner]].name);
                 snprintf(l2, sizeof l2, "WINS ROUND %d", F.round);
-                draw_banner(l1, F.round_winner == 0 ? COL_P1 : COL_P2, l2, COL_TEXT);
+                draw_banner(l1, player_color(F.round_winner), l2, COL_TEXT);
             }
             break;
     }
 
     if (F.paused) {
-        gfx_rect(40, 96, DISPLAY_WIDTH - 80, 48, COL_BANNER);
-        gfx_frame(40, 96, DISPLAY_WIDTH - 80, 48, 2, COL_HIGHLIGHT);
+        gfx_rect(40, 96, DISPLAY_WIDTH - 80, 48, COL_SLATE);
+        gfx_frame(40, 96, DISPLAY_WIDTH - 80, 48, 1, COL_SLATE_EDGE);
+        gfx_rect(40, 96, DISPLAY_WIDTH - 80, 2, COL_KARDIUM_RED);
         gfx_text_centered(DISPLAY_WIDTH / 2, 106, "PAUSED", COL_HIGHLIGHT, 2);
         snprintf(buf, sizeof buf, "WAITING FOR P%d CONTROLLER", input_connected(0) ? 2 : 1);
         gfx_text_centered(DISPLAY_WIDTH / 2, 128, buf, COL_TEXT, 1);

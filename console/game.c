@@ -59,6 +59,7 @@ static struct {
     // results
     int          last_winner;           // -1 until a match finishes
     int          last_wins[NUM_PLAYERS];
+    int          last_stage;
     confetti_t   confetti[NUM_CONFETTI];
 } G;
 
@@ -92,12 +93,6 @@ static bool both_connected(void)
     return G.connected[0] && G.connected[1];
 }
 
-// Player 2 gets the alternate palette only when both picked the same fighter
-static bool uses_alt(int p)
-{
-    return p == 1 && G.cursor[0] == G.cursor[1];
-}
-
 static void read_inputs(void)
 {
     for (int p = 0; p < NUM_PLAYERS; p++) {
@@ -125,9 +120,10 @@ static void enter_char_select(void)
 static void start_victory(void)
 {
     G.last_winner = fight_winner();
+    G.last_stage = fight_stage();
     for (int p = 0; p < NUM_PLAYERS; p++) G.last_wins[p] = fight_round_wins(p);
     for (int i = 0; i < NUM_CONFETTI; i++) {
-        static const uint8_t colors[] = { COL_RED, COL_YELLOW, COL_GREEN, COL_CYAN, COL_MAGENTA, COL_ORANGE, COL_WHITE };
+        static const uint8_t colors[] = { COL_KARDIUM_RED, COL_YELLOW, COL_GREEN, COL_CYAN, COL_PINK, COL_ORANGE, COL_WHITE };
         uint32_t r = game_rand();
         confetti_t *c = &G.confetti[i];
         c->x = (int16_t)(r % DISPLAY_WIDTH);
@@ -145,6 +141,7 @@ static void start_victory(void)
 void game_init(void)
 {
     memset(&G, 0, sizeof G);
+    art_init();
     G.rng = 0x9E3779B9u;
     G.cursor[0] = 0;
     G.cursor[1] = 1;
@@ -182,8 +179,7 @@ static void update_stage_select(void)
         if (pr & BTN_RIGHT) G.stage = (G.stage + 1) % NUM_STAGES;
         if (pr & BTN_CROUCH) { enter_char_select(); return; }
         if ((pr & BTN_CONFIRM) && both_connected()) {
-            bool alt[NUM_PLAYERS] = { uses_alt(0), uses_alt(1) };
-            fight_begin(G.stage, G.cursor, alt);
+            fight_begin(G.stage, G.cursor);
             enter(GS_FIGHT);
             return;
         }
@@ -237,19 +233,19 @@ static uint8_t player_color(int p) { return p == 0 ? COL_P1 : COL_P2; }
 
 static bool blink(uint32_t period) { return (G.frame / period) & 1; }
 
-// Starfield that drifts left, three depths
-static void draw_starfield(uint8_t bg)
+// Slate card with a thin border, like the panels on the character sheets
+static void panel(int x, int y, int w, int h, uint8_t accent)
 {
-    gfx_clear(bg);
-    for (uint32_t i = 0; i < 90; i++) {
-        uint32_t h = (i + 1) * 2654435761u;
-        int depth = (int)(i % 3) + 1;
-        int x = (int)((h >> 8) % DISPLAY_WIDTH) - (int)((G.frame * (uint32_t)depth / 2) % DISPLAY_WIDTH);
-        if (x < 0) x += DISPLAY_WIDTH;
-        int y = (int)((h >> 20) % DISPLAY_HEIGHT);
-        uint8_t c = depth == 3 ? COL_WHITE : (depth == 2 ? COL_GREY_LIGHT : COL_GREY);
-        gfx_pixel(x, y, c);
-    }
+    gfx_rect(x, y, w, h, COL_SLATE);
+    gfx_frame(x, y, w, h, 1, COL_SLATE_EDGE);
+    if (accent != COL_SLATE) gfx_rect(x, y, w, 2, accent);
+}
+
+static void title_bar(const char *text)
+{
+    gfx_rect(0, 0, DISPLAY_WIDTH, 22, COL_SLATE_DARK);
+    gfx_rect(0, 22, DISPLAY_WIDTH, 1, COL_KARDIUM_RED);
+    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 4, text, COL_TEXT, COL_TEXT_SHADOW, 2);
 }
 
 static void draw_controller_status(int y)
@@ -258,8 +254,10 @@ static void draw_controller_status(int y)
         int cx = p == 0 ? 80 : 240;
         char buf[24];
         snprintf(buf, sizeof buf, "P%d %s", p + 1, G.connected[p] ? "CONNECTED" : "SEARCHING...");
-        gfx_rect(cx - 4 - gfx_text_width(buf, 1) / 2 - 6, y + 1, 5, 5, G.connected[p] ? COL_READY : COL_GREY);
-        gfx_text_centered(cx + 4, y, buf, G.connected[p] ? player_color(p) : COL_TEXT_DIM, 1);
+        int w = gfx_text_width(buf, 1) + 14;
+        panel(cx - w / 2, y - 3, w, 13, COL_SLATE);
+        gfx_rect(cx - w / 2 + 3, y + 1, 4, 4, G.connected[p] ? COL_READY : COL_TEXT_DIM);
+        gfx_text(cx - w / 2 + 10, y, buf, G.connected[p] ? player_color(p) : COL_TEXT_DIM, 1);
     }
 }
 
@@ -267,178 +265,202 @@ static void draw_controller_status(int y)
 
 static void draw_title(void)
 {
-    draw_starfield(COL_MENU_BG);
+    // The Atrium, dimmed, behind the whole roster
+    stage_draw(STAGE_ATRIUM, G.frame, art_lut_dim(2));
 
-    // Horizon glow
-    gfx_rect(0, 196, DISPLAY_WIDTH, 44, KA_RGB(32, 0, 64));
-    gfx_rect(0, 196, DISPLAY_WIDTH, 2, COL_MAGENTA);
+    const sprite_t *logo = &g_spr_logo;
+    int lx = DISPLAY_WIDTH / 2 - logo->w / 2;
+    panel(lx - 10, 8, logo->w + 20, logo->h + 34, COL_KARDIUM_RED);
+    gfx_blit(lx, 14, logo, false, 1, NULL);
+    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 18 + logo->h, "ARCADE", COL_TEXT, COL_TEXT_SHADOW, 2);
 
-    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 34, "KARDIUM", COL_HIGHLIGHT, COL_RED, 5);
-    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 76, "ARCADE", COL_CYAN, COL_TEXT_SHADOW, 3);
-    gfx_text_centered(DISPLAY_WIDTH / 2, 106, "BOUNTY HUNTER SHOWDOWN", COL_TEXT_DIM, 1);
+    // Roster lineup along the bottom: the in-game sprites at 4x, facing the middle
+    for (int i = 0; i < NUM_CHARACTERS; i++) {
+        art_draw_fighter(40 + i * 80, DISPLAY_HEIGHT - 22, i, ANIM_IDLE, i >= NUM_CHARACTERS / 2,
+                         FIGHTER_NORMAL, COL_OUTLINE, 4);
+    }
 
-    // Two hunters facing off
-    art_draw_fighter(36, 136, 0, false, POSE_STAND, false, 3, FIGHTER_NORMAL);
-    art_draw_fighter(DISPLAY_WIDTH - 36 - 48, 136, 3, false, POSE_STAND, true, 3, FIGHTER_NORMAL);
-
-    if (blink(30)) gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 150, "PRESS ANY BUTTON", COL_TEXT, COL_TEXT_SHADOW, 1);
-    draw_controller_status(220);
+    if (blink(30)) {
+        gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 82 + logo->h - 30, "PRESS ANY BUTTON", COL_HIGHLIGHT, COL_TEXT_SHADOW, 1);
+    }
+    draw_controller_status(DISPLAY_HEIGHT - 12);
 }
 
-#define CARD_W   64
-#define CARD_H   60
-#define CARD_GAP 10
+#define CARD_W   52
+#define CARD_H   56
+#define CARD_GAP 8
 #define CARD_Y   28
 static int card_x(int i) { return (DISPLAY_WIDTH - (NUM_CHARACTERS * CARD_W + (NUM_CHARACTERS - 1) * CARD_GAP)) / 2 + i * (CARD_W + CARD_GAP); }
 
 static void draw_select_panel(int p)
 {
-    int x0 = p == 0 ? 6 : 164, w = 150, y0 = 98, h = 128;
+    int x0 = p == 0 ? 4 : 162, w = 154, y0 = 90, h = 146;
     uint8_t pc = player_color(p);
-    gfx_rect(x0, y0, w, h, COL_PANEL);
-    gfx_frame(x0, y0, w, h, 2, G.ready[p] ? COL_READY : pc);
+    panel(x0, y0, w, h, G.ready[p] ? COL_READY : pc);
 
     char buf[24];
     snprintf(buf, sizeof buf, "PLAYER %d", p + 1);
-    gfx_text_centered(x0 + w / 2, y0 + 6, buf, pc, 1);
+    gfx_text(x0 + 6, y0 + 6, buf, pc, 1);
 
     if (!G.connected[p]) {
-        gfx_text_centered(x0 + w / 2, y0 + 50, "CONNECT", COL_TEXT_DIM, 2);
-        gfx_text_centered(x0 + w / 2, y0 + 70, "CONTROLLER", COL_TEXT_DIM, 2);
-        if (blink(20)) gfx_text_centered(x0 + w / 2, y0 + 96, "SEARCHING...", COL_TEXT_DIM, 1);
+        gfx_text_centered(x0 + w / 2, y0 + 56, "CONNECT", COL_TEXT_DIM, 2);
+        gfx_text_centered(x0 + w / 2, y0 + 76, "CONTROLLER", COL_TEXT_DIM, 2);
+        if (blink(20)) gfx_text_centered(x0 + w / 2, y0 + 102, "SEARCHING...", COL_TEXT_DIM, 1);
         return;
     }
 
     int c = G.cursor[p];
-    // Big preview faces the middle of the screen; hops while ready
+    const character_art_t *art = &g_char_art[c];
+
+    // The in-game sprite at 3x on the left, facing the middle; hops when locked in
     int hop = G.ready[p] ? (int)((G.frame % 30) * (30 - G.frame % 30) / 40) : 0;
-    pose_t pose = hop > 2 ? POSE_JUMP : POSE_STAND;
-    art_draw_fighter(x0 + w / 2 - 24, y0 + 18 - hop, c, uses_alt(p), pose, p == 1, 3, FIGHTER_NORMAL);
-    gfx_rect(x0 + w / 2 - 20, y0 + 79, 40, 2, COL_PANEL_EDGE);   // floor shadow
+    gfx_rect(x0 + 8, y0 + h - 8, 50, 2, COL_SLATE_EDGE);
+    art_draw_fighter(x0 + 33, y0 + h - 10 - hop, c, ANIM_IDLE, p == 1, FIGHTER_NORMAL, COL_OUTLINE, 3);
 
-    if (!G.ready[p]) {
-        gfx_text(x0 + 8, y0 + 46, "<", blink(16) ? COL_HIGHLIGHT : COL_TEXT_DIM, 2);
-        gfx_text(x0 + w - 18, y0 + 46, ">", blink(16) ? COL_HIGHLIGHT : COL_TEXT_DIM, 2);
+    // Info column on the right
+    int ix = x0 + 66;
+    gfx_text(ix, y0 + 22, g_characters[c].name, COL_TEXT, 2);
+    gfx_text(ix, y0 + 44, "WEAPON", COL_TEXT_DIM, 1);
+    gfx_rect(ix, y0 + 55, 30, 24, COL_SLATE_DARK);
+    gfx_blit(ix + 15 - art->item.w, y0 + 67 - art->item.h, &art->item, false, 2, NULL);
+    gfx_blit(ix + 40, y0 + 67 - art->projectile.h, &art->projectile, false, 2, NULL);
+    gfx_text(ix, y0 + 84, g_characters[c].weapon, COL_HIGHLIGHT, 1);
+
+    if (G.ready[p]) {
+        gfx_text(ix, y0 + 108, "READY!", COL_READY, 2);
+        gfx_text(ix, y0 + 128, "CROUCH: UNDO", COL_TEXT_DIM, 1);
+    } else {
+        gfx_text(ix, y0 + 104, "< >  PICK", COL_TEXT_DIM, 1);
+        if (blink(24)) gfx_text(ix, y0 + 116, "SHOOT: LOCK IN", COL_HIGHLIGHT, 1);
+        gfx_text(ix, y0 + 128, "CROUCH: BACK", COL_TEXT_DIM, 1);
     }
-    gfx_text_centered(x0 + w / 2, y0 + 86, g_characters[c].name, COL_TEXT, 2);
-    gfx_text_centered(x0 + w / 2, y0 + 104, g_characters[c].title, COL_TEXT_DIM, 1);
-
-    if (G.ready[p])     gfx_text_centered(x0 + w / 2, y0 + 116, "READY!", COL_READY, 1);
-    else if (blink(24)) gfx_text_centered(x0 + w / 2, y0 + 116, "SHOOT TO LOCK IN", COL_HIGHLIGHT, 1);
 }
 
 static void draw_char_select(void)
 {
-    gfx_clear(COL_MENU_BG);
-    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 6, "CHOOSE YOUR FIGHTER", COL_HIGHLIGHT, COL_RED, 2);
+    gfx_clear(COL_SLATE_DARK);
+    title_bar("CHOOSE YOUR FIGHTER");
 
     for (int i = 0; i < NUM_CHARACTERS; i++) {
         int x = card_x(i);
-        gfx_rect(x, CARD_Y, CARD_W, CARD_H, COL_PANEL);
         bool p1 = G.connected[0] && G.cursor[0] == i;
         bool p2 = G.connected[1] && G.cursor[1] == i;
+        panel(x, CARD_Y, CARD_W, CARD_H, COL_SLATE);
         if (p1 && p2) {
             gfx_frame(x - 3, CARD_Y - 3, CARD_W + 6, CARD_H + 6, 2, COL_P1);
             gfx_frame(x, CARD_Y, CARD_W, CARD_H, 2, COL_P2);
         } else if (p1 || p2) {
             gfx_frame(x - 2, CARD_Y - 2, CARD_W + 4, CARD_H + 4, 2, p1 ? COL_P1 : COL_P2);
-        } else {
-            gfx_frame(x, CARD_Y, CARD_W, CARD_H, 1, COL_PANEL_EDGE);
         }
-        art_draw_fighter(x + CARD_W / 2 - 16, CARD_Y + 6, i, false, POSE_STAND, false, 2, FIGHTER_NORMAL);
-        gfx_text_centered(x + CARD_W / 2, CARD_Y + CARD_H - 11, g_characters[i].name, COL_TEXT, 1);
-        if (p1) gfx_text(x + 3, CARD_Y + 3, "1P", COL_P1, 1);
-        if (p2) gfx_text(x + CARD_W - 14, CARD_Y + 3, "2P", COL_P2, 1);
+        const sprite_t *pt = &g_char_art[i].portrait;
+        bool chosen = p1 || p2;
+        gfx_blit(x + (CARD_W - pt->w) / 2, CARD_Y + 3, pt, false, 1, chosen ? NULL : art_lut_dim(1));
+        gfx_text_centered(x + CARD_W / 2, CARD_Y + CARD_H - 11, g_characters[i].name, chosen ? COL_TEXT : COL_TEXT_DIM, 1);
+        if (p1) gfx_text_shadow(x + 3, CARD_Y + 4, "1P", COL_P1, COL_TEXT_SHADOW, 1);
+        if (p2) gfx_text_shadow(x + CARD_W - 14, CARD_Y + 4, "2P", COL_P2, COL_TEXT_SHADOW, 1);
     }
 
     draw_select_panel(0);
     draw_select_panel(1);
-    gfx_text_centered(DISPLAY_WIDTH / 2, 230, "< > PICK   SHOOT READY   CROUCH BACK", COL_TEXT_DIM, 1);
 
     if (G.ready[0] && G.ready[1]) {
-        gfx_rect(0, 148, DISPLAY_WIDTH, 22, COL_BANNER);
-        gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 152, "GET READY!", COL_HIGHLIGHT, COL_RED, 2);
+        gfx_rect(0, 150, DISPLAY_WIDTH, 24, COL_SLATE);
+        gfx_rect(0, 150, DISPLAY_WIDTH, 1, COL_KARDIUM_RED);
+        gfx_rect(0, 173, DISPLAY_WIDTH, 1, COL_KARDIUM_RED);
+        gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 155, "GET READY!", COL_HIGHLIGHT, COL_TEXT_SHADOW, 2);
     }
 }
 
 static void draw_stage_select(void)
 {
-    draw_starfield(COL_MENU_BG);
-    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 8, "SELECT STAGE", COL_HIGHLIGHT, COL_RED, 2);
+    // Live preview of the highlighted stage behind everything
+    stage_draw(G.stage, G.frame, art_lut_dim(2));
+    title_bar("SELECT STAGE");
 
     for (int i = 0; i < NUM_STAGES; i++) {
         int x = 16 + i * 104, y = 36;
         bool sel = i == G.stage;
-        gfx_frame(x - 3, y - 3, 86, 66, sel ? 3 : 1, sel ? COL_HIGHLIGHT : COL_PANEL_EDGE);
-        stage_draw_thumbnail(i, x, y);
-        char num[4];
-        snprintf(num, sizeof num, "%d", i + 1);
-        gfx_text_centered(x + 40, y + 66, num, sel ? COL_HIGHLIGHT : COL_TEXT_DIM, 1);
+        gfx_frame(x - 3, y - 3, STAGE_THUMB_W + 6, STAGE_THUMB_H + 6, sel ? 2 : 1,
+                  sel ? COL_HIGHLIGHT : COL_SLATE_EDGE);
+        stage_draw_thumbnail(i, x, y, sel ? NULL : art_lut_dim(2));
     }
-    // Arrow over the selected stage
-    int ax = 16 + G.stage * 104 + 40;
+    int ax = 16 + G.stage * 104 + STAGE_THUMB_W / 2;
     int bob = blink(15) ? 1 : 0;
-    gfx_rect(ax - 3, 26 + bob, 7, 1, COL_HIGHLIGHT);
-    gfx_rect(ax - 2, 27 + bob, 5, 1, COL_HIGHLIGHT);
-    gfx_rect(ax - 1, 28 + bob, 3, 1, COL_HIGHLIGHT);
+    gfx_rect(ax - 3, 101 + bob, 7, 1, COL_HIGHLIGHT);
+    gfx_rect(ax - 2, 102 + bob, 5, 1, COL_HIGHLIGHT);
+    gfx_rect(ax - 1, 103 + bob, 3, 1, COL_HIGHLIGHT);
 
     const stage_t *s = &g_stages[G.stage];
-    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 120, s->name, COL_TEXT, COL_TEXT_SHADOW, 2);
-    gfx_text_centered(DISPLAY_WIDTH / 2, 140, s->tagline, COL_TEXT_DIM, 1);
+    panel(20, 110, DISPLAY_WIDTH - 40, 36, COL_KARDIUM_RED);
+    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 117, s->name, COL_TEXT, COL_TEXT_SHADOW, 2);
+    gfx_text_centered(DISPLAY_WIDTH / 2, 135, s->tagline, COL_TEXT_DIM, 1);
 
     // The matchup
-    gfx_rect(0, 156, DISPLAY_WIDTH, 60, COL_PANEL);
-    art_draw_fighter(70, 160, G.cursor[0], uses_alt(0), POSE_STAND, false, 2, FIGHTER_NORMAL);
-    art_draw_fighter(DISPLAY_WIDTH - 70 - 32, 160, G.cursor[1], uses_alt(1), POSE_STAND, true, 2, FIGHTER_NORMAL);
-    gfx_text_centered(86, 204, g_characters[G.cursor[0]].name, COL_P1, 1);
-    gfx_text_centered(DISPLAY_WIDTH - 86, 204, g_characters[G.cursor[1]].name, COL_P2, 1);
-    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 174, "VS", COL_RED, COL_TEXT_SHADOW, 3);
+    panel(20, 154, DISPLAY_WIDTH - 40, 62, COL_SLATE);
+    for (int p = 0; p < NUM_PLAYERS; p++) {
+        const sprite_t *pt = &g_char_art[G.cursor[p]].portrait;
+        int px = p == 0 ? 40 : DISPLAY_WIDTH - 40 - pt->w;
+        gfx_rect(px - 2, 158, pt->w + 4, pt->h + 4, player_color(p));
+        gfx_blit(px, 160, pt, false, 1, NULL);
+        int tx = p == 0 ? px + pt->w + 8 : px - 8 - gfx_text_width(g_characters[G.cursor[p]].name, 1);
+        gfx_text(tx, 172, g_characters[G.cursor[p]].name, player_color(p), 1);
+    }
+    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 172, "VS", COL_KARDIUM_RED, COL_WHITE, 3);
 
     if (!both_connected()) {
-        gfx_text_centered(DISPLAY_WIDTH / 2, 222, "WAITING FOR BOTH CONTROLLERS", COL_HP_LOW, 1);
+        gfx_text_centered(DISPLAY_WIDTH / 2, 226, "WAITING FOR BOTH CONTROLLERS", COL_HP_LOW, 1);
     } else {
-        gfx_text_centered(DISPLAY_WIDTH / 2, 222, "< > CHOOSE   SHOOT FIGHT   CROUCH BACK", COL_TEXT_DIM, 1);
+        gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 226, "< > CHOOSE   SHOOT FIGHT   CROUCH BACK", COL_TEXT, COL_TEXT_SHADOW, 1);
     }
 }
 
 static void draw_victory(void)
 {
     int w = G.last_winner < 0 ? 0 : G.last_winner;
+    int c = G.cursor[w];
     uint8_t pc = player_color(w);
-    gfx_clear(COL_MENU_BG);
+    stage_draw(G.last_stage, G.frame, art_lut_dim(3));
 
-    // Spotlight: a widening cone from the top
-    for (int y = 0; y < 200; y++) {
-        int half = 20 + y / 3;
-        gfx_rect(DISPLAY_WIDTH / 2 - half, y, half * 2, 1, (y & 1) ? KA_RGB(32, 32, 96) : KA_RGB(0, 0, 64));
+    // Spotlight cone over the winner, dithered so it reads as light, not a shape
+    for (int y = 0; y < 214; y++) {
+        int half = 18 + y / 4;
+        for (int x = DISPLAY_WIDTH / 2 - half + (y & 1); x < DISPLAY_WIDTH / 2 + half; x += 2) {
+            gfx_pixel(x, y, KA_RGB(96, 96, 128));
+        }
     }
-    gfx_rect(DISPLAY_WIDTH / 2 - 70, 196, 140, 6, KA_RGB(64, 64, 128));   // podium
-    gfx_rect(DISPLAY_WIDTH / 2 - 70, 196, 140, 1, pc);
+    gfx_rect(DISPLAY_WIDTH / 2 - 50, 212, 100, 8, COL_SLATE);   // podium
+    gfx_rect(DISPLAY_WIDTH / 2 - 50, 212, 100, 2, pc);
 
-    // Winner hops, facing the crowd
-    uint32_t t = G.frame % 36;
-    int hop = (int)(t * (36 - t) / 12);
-    pose_t pose = hop > 4 ? POSE_JUMP : POSE_STAND;
-    art_draw_fighter(DISPLAY_WIDTH / 2 - 32, 116 - hop, G.cursor[w], uses_alt(w), pose, false, 4, FIGHTER_NORMAL);
+    // Winner's in-game sprite at 5x, hopping on the podium
+    uint32_t t = G.frame % 40;
+    int hop = (int)(t * (40 - t) / 40);
+    art_draw_fighter(DISPLAY_WIDTH / 2, 212 - hop, c, ANIM_IDLE, false, FIGHTER_NORMAL, COL_OUTLINE, 5);
 
     for (int i = 0; i < NUM_CONFETTI; i++) {
-        const confetti_t *c = &G.confetti[i];
-        bool wide = ((G.frame >> 3) + c->phase) & 1;     // flutter
-        gfx_rect(c->x, c->y, wide ? 3 : 1, wide ? 1 : 3, c->color);
+        const confetti_t *cf = &G.confetti[i];
+        bool wide = ((G.frame >> 3) + cf->phase) & 1;     // flutter
+        gfx_rect(cf->x, cf->y, wide ? 3 : 1, wide ? 1 : 3, cf->color);
     }
 
     char buf[24];
-    snprintf(buf, sizeof buf, "PLAYER %d WINS!", w + 1);
-    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 12, buf, pc, COL_TEXT_SHADOW, 3);
-    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 44, g_characters[G.cursor[w]].name, COL_HIGHLIGHT, COL_TEXT_SHADOW, 2);
+    if (G.cursor[0] == G.cursor[1]) snprintf(buf, sizeof buf, "PLAYER %d WINS!", w + 1);
+    else                            snprintf(buf, sizeof buf, "%s WINS!", g_characters[c].name);
+    panel(0, 6, DISPLAY_WIDTH, 34, COL_KARDIUM_RED);
+    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 14, buf, pc, COL_TEXT_SHADOW, 3);
 
+    // Score with both faces
+    panel(DISPLAY_WIDTH / 2 - 60, 46, 120, 28, COL_SLATE);
+    for (int p = 0; p < NUM_PLAYERS; p++) {
+        const sprite_t *face = &g_char_art[G.cursor[p]].face;
+        int fx = p == 0 ? DISPLAY_WIDTH / 2 - 56 : DISPLAY_WIDTH / 2 + 56 - face->w;
+        gfx_rect(fx - 1, 49, face->w + 2, face->h + 2, player_color(p));
+        gfx_blit(fx, 50, face, false, 1, p == w ? NULL : art_lut_grey());
+    }
     snprintf(buf, sizeof buf, "%d - %d", G.last_wins[0], G.last_wins[1]);
-    gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 66, buf, COL_TEXT, COL_TEXT_SHADOW, 3);
-    gfx_text(DISPLAY_WIDTH / 2 - 80, 72, "P1", COL_P1, 2);
-    gfx_text(DISPLAY_WIDTH / 2 + 58, 72, "P2", COL_P2, 2);
+    gfx_text_centered(DISPLAY_WIDTH / 2, 53, buf, COL_TEXT, 2);
 
     if (G.state_timer >= VICTORY_LOCK_FRAMES && blink(30)) {
-        gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 214, "PRESS ANY BUTTON", COL_TEXT, COL_TEXT_SHADOW, 1);
+        gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 226, "PRESS ANY BUTTON", COL_HIGHLIGHT, COL_TEXT_SHADOW, 1);
     }
 }
 
