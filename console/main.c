@@ -17,8 +17,11 @@
 #include <string.h>
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
+#include "hardware/pwm.h"      // buzzer test: PWM tone
+#include "hardware/clocks.h"   // buzzer test: clock_get_hz
 #include "btstack.h"
 #include "inputs.h"
+#include "display.h"
 
 // ---------------- Per-player state ----------------
 typedef enum {
@@ -290,11 +293,129 @@ bool console_get_input(int player_idx, Controller_input_t *out)
     return ready;
 }
 
+// ---------------- TEMP: buzzer test helper ----------------
+
+// Play a square wave of freq_hz on pin (0 = silence). Pin must be set to GPIO_FUNC_PWM first.
+// PWM counter: clk_sys / 64 ticks per second. It counts 0..wrap, so one period = wrap + 1 ticks.
+// Output is high for the first half of each period (level = wrap / 2) -> 50% duty square wave.
+static void __unused buzzer_tone(uint pin, uint freq_hz)
+{
+    uint slice = pwm_gpio_to_slice_num(pin);      // which PWM block drives this pin
+    if (freq_hz == 0) {
+        pwm_set_enabled(slice, false);            // stop toggling = silence
+        return;
+    }
+    uint32_t ticks_per_s = clock_get_hz(clk_sys) / 64;
+    uint32_t wrap = ticks_per_s / freq_hz - 1;    // e.g. 150 MHz / 64 / 440 Hz - 1 = 5325
+    pwm_set_clkdiv(slice, 64.0f);
+    pwm_set_wrap(slice, wrap);
+    pwm_set_gpio_level(pin, wrap / 2);
+    pwm_set_enabled(slice, true);
+}
+
+// Play freq_hz for ms milliseconds (freq_hz = 0 -> rest). Blocks while it plays.
+static void __unused buzzer_play(uint pin, uint freq_hz, uint ms)
+{
+    buzzer_tone(pin, freq_hz);
+    sleep_ms(ms);
+}
+
+// Lobby: bouncy looping arpeggio (original pattern), repeated until duration_ms is up.
+static void __unused sfx_lobby(uint pin, uint duration_ms)
+{
+    static const uint16_t melody_hz[] = {
+        523, 659, 784, 659,   587, 740, 880, 740,   // C E G E | D F# A F#
+        523, 659, 784, 1047,  988, 784, 659,   0,   // C E G C | B G E rest
+    };
+    absolute_time_t end = make_timeout_time_ms(duration_ms);
+    uint i = 0;
+    while (!time_reached(end)) {
+        buzzer_play(pin, melody_hz[i], 110);       // note
+        buzzer_play(pin, 0, 15);                   // tiny gap so notes sound separate
+        i = (i + 1) % count_of(melody_hz);
+    }
+    buzzer_tone(pin, 0);
+}
+
+// Shooting: repeated "pew" = fast downward pitch sweep, then a short pause.
+static void __unused sfx_shoot(uint pin, uint duration_ms)
+{
+    absolute_time_t end = make_timeout_time_ms(duration_ms);
+    while (!time_reached(end)) {
+        for (uint f = 2000; f > 300; f = f * 85 / 100) {   // drop 15% per step: ~12 steps
+            buzzer_play(pin, f, 6);                         // 12 x 6 ms = ~70 ms per shot
+        }
+        buzzer_play(pin, 0, 140);                           // gap between shots
+    }
+    buzzer_tone(pin, 0);
+}
+
+// Death: warbling slide down, then three falling low notes.
+static void __unused sfx_death(uint pin)
+{
+    bool high = false;
+    for (uint f = 900; f > 120; f = f * 97 / 100) {         // ~66 steps x 25 ms = ~1.6 s slide
+        buzzer_play(pin, high ? f + f / 8 : f, 25);         // alternate +12% = wobble
+        high = !high;
+    }
+    buzzer_play(pin, 0, 120);
+    buzzer_play(pin, 196, 250);  buzzer_play(pin, 0, 60);   // G3
+    buzzer_play(pin, 165, 250);  buzzer_play(pin, 0, 60);   // E3
+    buzzer_play(pin, 131, 600);                             // C3, held
+    buzzer_tone(pin, 0);
+}
+
+// ---------------- TEMP: display test pattern (replace with game_draw) ----------------
+
+// 8 vertical colour bars: black, blue, green, cyan, red, magenta, yellow, white.
+// If the colours come out in a different order, the RGB332 bit layout in display.h is off.
+static void draw_test_pattern(uint8_t *fb)
+{
+    for (int y = 0; y < DISPLAY_HEIGHT; y++) {
+        for (int x = 0; x < DISPLAY_WIDTH; x++) {
+            int bar = x / (DISPLAY_WIDTH / 8);
+            fb[y * DISPLAY_WIDTH + x] = RGB332((bar & 4) ? 255 : 0, (bar & 2) ? 255 : 0, (bar & 1) ? 255 : 0);
+        }
+    }
+}
+
 // ---------------- main ----------------
 
 int main(void)
 {
+    // ---- TEMP: passive piezo buzzer test. Set to 0 (or delete) when done. ----
+    // Wiring: GP20 (physical pin 26) -> 100 ohm resistor -> buzzer -> GND (physical pin 28).
+    // Plays lobby (5 s) -> shooting (5 s) -> death, pauses 2 s, repeats. Runs forever, so nothing below runs.
+#if 0
+    #define BUZZER_PIN 20
+    gpio_set_function(BUZZER_PIN, GPIO_FUNC_PWM);         // hand the pin to the PWM hardware
+    while (true) {
+        sfx_lobby(BUZZER_PIN, 5000);
+        sfx_shoot(BUZZER_PIN, 5000);
+        sfx_death(BUZZER_PIN);
+        sleep_ms(2000);
+    }
+#endif
+    // -------------------------------------------------------------------------
+
+    // ---- TEMP: pin continuity test. Set to 0 (or delete) when done. ----
+    // Drives TEST_PIN high and stops, so display_init() never takes the pin over.
+#if 0
+    #define TEST_PIN 0                        // GP0 = physical pin 1. Set to 19 to test the DVI trace (GP19 = pin 25)
+    gpio_init(TEST_PIN);
+    gpio_set_dir(TEST_PIN, GPIO_OUT);
+    gpio_put(TEST_PIN, 1);                    // 3.3 V on TEST_PIN
+    while (true) { tight_loop_contents(); }   // stop here
+#endif
+    // ---------------------------------------------------------------------
+
+    // 126 MHz -> HSTX 252 Mbps -> exact 640x480 @ 60 Hz. Must come first:
+    // UART baud and the radio's SPI timing are calculated from this clock.
+    set_sys_clock_khz(126000, true);
+
     stdio_init_all();   // console prints over UART (see console/CMakeLists.txt)
+
+    display_init();     // start DVI output (runs in the background from the DMA IRQ)
 
     for (int i = 0; i < KA_MAX_PLAYERS; i++) players[i].con = HCI_CON_HANDLE_INVALID;
 
@@ -314,8 +435,8 @@ int main(void)
 
     hci_power_control(HCI_POWER_ON);
 
-    // Game loop stand-in: print each player's buttons when they change.
-    // Replace this with your game: call console_get_input() once per frame.
+    // Game loop stand-in: print each player's buttons when they change, and draw a test pattern.
+    // Replace with: game_update(); game_draw(display_back_buffer()); display_swap();
     Controller_input_t last[KA_MAX_PLAYERS] = {0};
     while (true) {
         for (int i = 0; i < KA_MAX_PLAYERS; i++) {
@@ -331,6 +452,7 @@ int main(void)
                    (in.buttons & BTN_SHOOT)  ? " SHOOT"  : "");
             last[i] = in;
         }
-        sleep_ms(5);
+        draw_test_pattern(display_back_buffer());
+        display_swap();     // waits for vblank -> loop runs at 60 fps
     }
 }

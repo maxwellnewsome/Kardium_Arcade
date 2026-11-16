@@ -22,6 +22,7 @@
 
 static uint8_t fb[2][DISPLAY_WIDTH * DISPLAY_HEIGHT];
 static volatile uint8_t front = 0; //which buffer scanout reads
+static volatile bool swap_pending = false; //set by display_swap(), cleared by the IRQ at vblank
 
 // ----------------------------------------------------------------------------
 // DVI constants
@@ -162,8 +163,15 @@ void __scratch_x("") dma_irq_handler() {
 
         //meaning if line is odd, y + 1 is the next "pair" of rows to be written which is one expanded row
         //we only do it on odd becuase if y is even, there is still one more row to write (we use each expanded row twice, hence "expanded")
-        if(y & 1) { 
-            uint next = (row + 1) % DISPLAY_HEIGHT; //239 wraps to 0 (height = 240)
+        if(y & 1) {
+            uint next = row + 1;
+            if (next == DISPLAY_HEIGHT) {          //last visible line just posted -> vblank starts
+                if (swap_pending) {                //row 239 of the old front is already in line_buf, safe to switch
+                    front ^= 1;                    //finished back buffer becomes front
+                    swap_pending = false;          //release display_swap()
+                }
+                next = 0;                          //next frame starts at row 0 (of the new front)
+            }
             expand_row(line_buf[next & 1], &fb[front][next * DISPLAY_WIDTH]); //alternates the buffer each time
         }
     }
@@ -214,10 +222,8 @@ void display_init() {
         2u << HSTX_CTRL_CSR_SHIFT_LSB |
         HSTX_CTRL_CSR_EN_BITS;
 
-    // Note we are leaving the HSTX clock at the SDK default of 125 MHz; since
-    // we shift out two bits per HSTX clock cycle, this gives us an output of
-    // 250 Mbps, which is very close to the bit clock for 480p 60Hz (252 MHz).
-    // If we want the exact rate then we'll have to reconfigure PLLs.
+    // HSTX clock = clk_sys. main() sets it to 126 MHz (set_sys_clock_khz) before this runs:
+    // 2 bits per cycle -> 252 Mbps -> 25.2 MHz pixel clock = exact 640x480 @ 60 Hz.
 
     // HSTX outputs 0 through 7 appear on GPIO 12 through 19.
     // Pinout on Pico DVI sock:
@@ -291,4 +297,23 @@ void display_init() {
 
     expand_row(line_buf[0], &fb[front][0]);
     dma_channel_start(ch_ping);
+}
+
+// ----------------------------------------------------------------------------
+// Double buffering (called from the game loop)
+
+// The buffer NOT on screen: draw the next frame here.
+uint8_t *display_back_buffer(void)
+{
+    return fb[front ^ 1];
+}
+
+// Finished drawing: show the back buffer at the next vblank, wait until it's swapped.
+// Waiting here also paces the game loop to the monitor (60 fps).
+void display_swap(void)
+{
+    swap_pending = true;
+    while (swap_pending) {
+        tight_loop_contents();
+    }
 }

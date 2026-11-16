@@ -13,6 +13,8 @@ target_link_libraries(console
         pico_cyw43_arch_none     # radio chip driver
         pico_btstack_ble         # L2CAP, SMP, ATT, GATT client, GAP
         pico_btstack_cyw43       # HCI transport between the chips
+        hardware_pwm             # buzzer (PWM tone)
+        hardware_dma             # display scanout
 )
 
 target_compile_options(console    PRIVATE -Wall -Wextra)

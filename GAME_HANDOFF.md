@@ -43,9 +43,10 @@ uint8_t *display_back_buffer(void);   // Max calls this and passes it to you
 ```
 - Framebuffer is 320 x 240, **1 byte per pixel**, row-major:
   `fb[y * DISPLAY_WIDTH + x] = color;`
-- Each byte is a **palette index (0-255)**, not RGB. The palette is set by firmware
-  (not final yet). Put all color indexes in one header of yours (e.g.
-  `game_colors.h`) so they can be remapped later.
+- Each byte is an **RGB332 color**: bits 7-5 red, 4-2 green, 1-0 blue. Use the
+  `RGB332(r, g, b)` macro from `display.h` (r, g, b in 0-255), e.g.
+  `fb[i] = RGB332(255, 0, 0);` for red. Put your colors in one header of yours
+  (e.g. `game_colors.h`) so they're easy to tweak.
 - You must draw the **entire frame** every frame (clear, then draw everything).
   The buffer you get alternates between two buffers, so it holds a frame from two
   frames ago, not the last one.
