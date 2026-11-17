@@ -15,6 +15,11 @@
 #include "display.h"
 #include "game.h"
 #include "inputs.h"
+#include "sound.h"
+
+// No buzzers on the desktop: sounds are silent here.
+void sound_play(sfx_t s)     { (void)s; }
+void sound_music(music_t m)  { (void)m; }
 
 #define SCALE 3
 

@@ -17,6 +17,7 @@
 #include "game_gfx.h"
 #include "game_internal.h"
 #include "inputs.h"
+#include "sound.h"
 
 #define BTN_ANY      (BTN_LEFT | BTN_RIGHT | BTN_JUMP | BTN_CROUCH | BTN_SHOOT)
 #define BTN_CONFIRM  (BTN_SHOOT | BTN_JUMP)
@@ -97,8 +98,10 @@ static void read_inputs(void)
 {
     for (int p = 0; p < NUM_PLAYERS; p++) {
         Controller_input_t in = {0};
+        bool was_connected = G.connected[p];
         G.prev[p] = G.held[p];
         G.connected[p] = console_get_input(p, &in);
+        if (G.connected[p] != was_connected) sound_play(G.connected[p] ? SFX_CONNECT : SFX_DISCONNECT);
         G.held[p] = G.connected[p] ? (in.buttons & BTN_ANY) : 0;
         if (in.buttons) G.rng ^= (uint32_t)in.buttons << ((G.frame & 7) * 4);   // stir in human timing
     }
@@ -155,13 +158,13 @@ static void update_char_select(void)
         if (!G.connected[p]) { G.ready[p] = false; continue; }
         uint8_t pr = input_pressed(p);
         if (G.ready[p]) {
-            if (pr & BTN_CROUCH) G.ready[p] = false;
+            if (pr & BTN_CROUCH) { G.ready[p] = false; sound_play(SFX_BACK); }
             continue;
         }
-        if (pr & BTN_LEFT)  G.cursor[p] = (G.cursor[p] + NUM_CHARACTERS - 1) % NUM_CHARACTERS;
-        if (pr & BTN_RIGHT) G.cursor[p] = (G.cursor[p] + 1) % NUM_CHARACTERS;
-        if (pr & BTN_CONFIRM) G.ready[p] = true;
-        if (pr & BTN_CROUCH) { enter(GS_TITLE); return; }
+        if (pr & BTN_LEFT)  { G.cursor[p] = (G.cursor[p] + NUM_CHARACTERS - 1) % NUM_CHARACTERS; sound_play(SFX_BLIP); }
+        if (pr & BTN_RIGHT) { G.cursor[p] = (G.cursor[p] + 1) % NUM_CHARACTERS; sound_play(SFX_BLIP); }
+        if (pr & BTN_CONFIRM) { G.ready[p] = true; sound_play(SFX_CONFIRM); }
+        if (pr & BTN_CROUCH) { sound_play(SFX_BACK); enter(GS_TITLE); return; }
     }
 
     if (G.ready[0] && G.ready[1]) {
@@ -175,9 +178,9 @@ static void update_stage_select(void)
 {
     for (int p = 0; p < NUM_PLAYERS; p++) {
         uint8_t pr = input_pressed(p);
-        if (pr & BTN_LEFT)  G.stage = (G.stage + NUM_STAGES - 1) % NUM_STAGES;
-        if (pr & BTN_RIGHT) G.stage = (G.stage + 1) % NUM_STAGES;
-        if (pr & BTN_CROUCH) { enter_char_select(); return; }
+        if (pr & BTN_LEFT)  { G.stage = (G.stage + NUM_STAGES - 1) % NUM_STAGES; sound_play(SFX_BLIP); }
+        if (pr & BTN_RIGHT) { G.stage = (G.stage + 1) % NUM_STAGES; sound_play(SFX_BLIP); }
+        if (pr & BTN_CROUCH) { sound_play(SFX_BACK); enter_char_select(); return; }
         if ((pr & BTN_CONFIRM) && both_connected()) {
             fight_begin(G.stage, G.cursor);
             enter(GS_FIGHT);
@@ -198,7 +201,7 @@ static void update_victory(void)
         if (c->x < -4) c->x = DISPLAY_WIDTH;
         if (c->x > DISPLAY_WIDTH) c->x = -4;
     }
-    if (G.state_timer >= VICTORY_LOCK_FRAMES && any_pressed()) enter_char_select();
+    if (G.state_timer >= VICTORY_LOCK_FRAMES && any_pressed()) { sound_play(SFX_CONFIRM); enter_char_select(); }
 }
 
 void game_update(void)
@@ -209,7 +212,7 @@ void game_update(void)
 
     switch (G.state) {
         case GS_TITLE:
-            if (any_pressed()) enter_char_select();
+            if (any_pressed()) { sound_play(SFX_CONFIRM); enter_char_select(); }
             break;
         case GS_CHAR_SELECT:
             update_char_select();
@@ -224,6 +227,14 @@ void game_update(void)
         case GS_VICTORY:
             update_victory();
             break;
+    }
+
+    // Background music follows the screen: menus = lobby loop, fight = none (effects only),
+    // winner screen = fanfare. Same track every frame = it just keeps playing.
+    switch (G.state) {
+        case GS_FIGHT:   sound_music(MUSIC_NONE);    break;
+        case GS_VICTORY: sound_music(MUSIC_VICTORY); break;
+        default:         sound_music(MUSIC_LOBBY);   break;
     }
 }
 

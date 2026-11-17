@@ -10,6 +10,7 @@
 #include "game_colors.h"
 #include "game_gfx.h"
 #include "game_internal.h"
+#include "sound.h"
 
 #define MAX_BULLETS       12
 #define MAX_SPARKS        32
@@ -193,6 +194,7 @@ static void try_shoot(int p, uint8_t held)
         b->active = true;
         f->cooldown = SHOOT_COOLDOWN;
         f->muzzle = 5;
+        sound_play(SFX_SHOOT);
         return;
     }
 }
@@ -226,6 +228,7 @@ static void update_bullets(bool hits_enabled)
         int dir = b->vx > 0 ? 1 : -1;
         t->kb_vx = dir * KNOCKBACK;
         spawn_sparks(b->vx > 0 ? b->x + proj->w : b->x, b->y + proj->h / 2, dir, 10, COL_SPARK);
+        sound_play(SFX_HIT);
     }
 }
 
@@ -240,6 +243,7 @@ static void start_round(void)
     for (int i = 0; i < MAX_SPARKS; i++)  F.sparks[i].life = 0;
     F.phase = FS_INTRO;
     F.timer = 0;
+    sound_play(SFX_ROUND);
 }
 
 void fight_begin(int stage, const int chars[NUM_PLAYERS])
@@ -273,6 +277,7 @@ static void check_ko(void)
     if (F.round_winner >= 0) F.wins[F.round_winner]++;
     F.phase = FS_KO;
     F.timer = 0;
+    sound_play(SFX_DEATH);
 }
 
 void fight_update(void)
@@ -304,7 +309,7 @@ void fight_update(void)
 
     switch (F.phase) {
         case FS_INTRO:
-            if (F.timer >= INTRO_FRAMES) { F.phase = FS_PLAY; F.timer = 0; }
+            if (F.timer >= INTRO_FRAMES) { F.phase = FS_PLAY; F.timer = 0; sound_play(SFX_FIGHT); }
             break;
         case FS_PLAY:
             check_ko();

@@ -1,6 +1,6 @@
 # Main console (receiver): GATT client, connects to both controllers
 
-add_executable(console main.c game.c display.c)
+add_executable(console main.c display.c sound.c game.c game_fight.c game_gfx.c game_art.c game_stages.c game_assets_data.c)
 
 pico_set_program_name(console "Kardium Arcade Console")
 pico_set_program_version(console "0.1")
@@ -13,7 +13,7 @@ target_link_libraries(console
         pico_cyw43_arch_none     # radio chip driver
         pico_btstack_ble         # L2CAP, SMP, ATT, GATT client, GAP
         pico_btstack_cyw43       # HCI transport between the chips
-        hardware_pwm             # buzzer (PWM tone)
+        hardware_pwm             # buzzers (sound.c)
         hardware_dma             # display scanout
 )
 
