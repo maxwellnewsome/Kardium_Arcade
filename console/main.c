@@ -58,6 +58,11 @@ static bool connecting = false;   // only one gap_connect() at a time
 // gap_connect() has no timeout of its own. If the controller vanishes between its
 // advert and the connect, we'd wait forever with scanning off. Cancel after this long.
 #define CONNECT_TIMEOUT_MS 3000
+
+// Print every input packet received from a controller (UART, GP0 TX). Set to 0 to silence.
+#ifndef LOG_INPUTS
+#define LOG_INPUTS 1
+#endif
 static btstack_timer_source_t connect_timer;
 
 // ---------------- Helpers ----------------
@@ -142,6 +147,14 @@ static void gatt_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet,
             if (gatt_event_notification_get_value_handle(packet) != p->in_char.value_handle) break;
             if (gatt_event_notification_get_value_length(packet) < sizeof(Controller_input_t)) break;
             memcpy(&p->input, gatt_event_notification_get_value(packet), sizeof(Controller_input_t));
+#if LOG_INPUTS
+            printf("P%d rx: 0x%02X %s%s%s%s%s\n", (int)(p - players) + 1, p->input.buttons,
+                   (p->input.buttons & BTN_LEFT)   ? "LEFT "   : "",
+                   (p->input.buttons & BTN_RIGHT)  ? "RIGHT "  : "",
+                   (p->input.buttons & BTN_JUMP)   ? "JUMP "   : "",
+                   (p->input.buttons & BTN_CROUCH) ? "CROUCH " : "",
+                   (p->input.buttons & BTN_SHOOT)  ? "SHOOT"   : "");
+#endif
             break;
         }
 
