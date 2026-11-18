@@ -94,6 +94,9 @@ static void poll_buttons(btstack_timer_source_t *ts)
                     last_press_time[i] = time_now;
                     input.buttons ^= mask; //flip bit
                     can_send = true; //only send on acceptable change
+                    static const char *names[] = { "LEFT", "RIGHT", "JUMP", "CROUCH", "SHOOT" };   //debug print
+                    printf("[%7lu ms] %-6s %s (held: 0x%02X)\n", (unsigned long)time_now, names[i],
+                           (input.buttons & mask) ? "DOWN" : "UP  ", input.buttons);
                 }
             }
         }

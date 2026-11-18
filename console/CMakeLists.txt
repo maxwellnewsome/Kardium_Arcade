@@ -5,8 +5,8 @@ add_executable(console main.c display.c sound.c game.c game_fight.c game_gfx.c g
 pico_set_program_name(console "Kardium Arcade Console")
 pico_set_program_version(console "0.1")
 
-pico_enable_stdio_uart(console 1)
-pico_enable_stdio_usb(console 0)
+pico_enable_stdio_uart(console 0)
+pico_enable_stdio_usb(console 1)    # USB serial for debugging (switch back to UART if the display glitches)
 
 target_link_libraries(console
         pico_stdlib

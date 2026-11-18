@@ -111,7 +111,18 @@ static void gatt_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet,
             if (!p) break;
             if (gatt_event_notification_get_value_handle(packet) != p->in_char.value_handle) break;
             if (gatt_event_notification_get_value_length(packet) < sizeof(Controller_input_t)) break;
+            uint8_t before = p->input.buttons;
             memcpy(&p->input, gatt_event_notification_get_value(packet), sizeof(Controller_input_t));
+
+            // Debug: print each button that changed, same format as the controller
+            static const char *names[] = { "LEFT", "RIGHT", "JUMP", "CROUCH", "SHOOT" };
+            uint8_t changed = before ^ p->input.buttons;
+            for (int i = 0; i < 5; i++) {
+                uint8_t mask = 1U << i;
+                if (!(changed & mask)) continue;
+                printf("[%7lu ms] P%d %-6s %s (held: 0x%02X)\n", (unsigned long)to_ms_since_boot(get_absolute_time()),
+                       (int)(p - players) + 1, names[i], (p->input.buttons & mask) ? "DOWN" : "UP  ", p->input.buttons);
+            }
             break;
         }
 
@@ -328,7 +339,8 @@ int main(void)
     // UART baud and the radio's SPI timing are calculated from this clock.
     set_sys_clock_khz(126000, true);
 
-    stdio_init_all();   // console prints over UART (see console/CMakeLists.txt)
+    stdio_init_all();   // console prints over USB serial (see console/CMakeLists.txt)
+    for (int i = 0; i < 200 && !stdio_usb_connected(); i++) sleep_ms(10);  // wait up to 2 s for the serial monitor
 
     sound_init();       // buzzers on GP20/21/22/26/27, played from a 2 ms timer in the background
 
