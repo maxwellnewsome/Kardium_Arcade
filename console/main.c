@@ -55,6 +55,16 @@ static btstack_packet_callback_registration_t hci_event_cb;
 static bool scanning   = false;
 static bool connecting = false;   // only one gap_connect() at a time
 
+// gap_connect() has no timeout of its own. If the controller vanishes between its
+// advert and the connect, we'd wait forever with scanning off. Cancel after this long.
+#define CONNECT_TIMEOUT_MS 3000
+
+// Print every button change received from a controller (USB serial). Set to 0 to silence.
+#ifndef LOG_INPUTS
+#define LOG_INPUTS 1
+#endif
+static btstack_timer_source_t connect_timer;
+
 // ---------------- Helpers ----------------
 
 // Which player owns this connection? NULL if none.
@@ -95,6 +105,31 @@ static int player_from_advert(const uint8_t *data, uint8_t len)
     return -1;
 }
 
+// Connect took too long: cancel it. BTstack then reports a LE connection complete
+// with an error status, and the normal "connect failed" path frees the slot and rescans.
+static void connect_timeout(btstack_timer_source_t *ts)
+{
+    UNUSED(ts);
+    if (!connecting) return;
+    printf("connect timeout, cancelling\n");
+    gap_connect_cancel();
+}
+
+// Write "LED on" to a controller. Write-without-response needs a free send buffer;
+// if there isn't one, BTstack fires GATT_EVENT_CAN_WRITE_WITHOUT_RESPONSE when there is,
+// and gatt_handler calls this again.
+static void gatt_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
+
+static void send_led_on(player_t *p)
+{
+    Controller_output_t out = { .led = 1 };
+    uint8_t status = gatt_client_write_value_of_characteristic_without_response(
+        p->con, p->out_char.value_handle, sizeof(out), (uint8_t *)&out);
+    if (status != ERROR_CODE_SUCCESS) {
+        gatt_client_request_can_write_without_response_event(&gatt_handler, p->con);
+    }
+}
+
 // ---------------- GATT events (discovery steps + notifications) ----------------
 
 static void gatt_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
@@ -111,18 +146,26 @@ static void gatt_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet,
             if (!p) break;
             if (gatt_event_notification_get_value_handle(packet) != p->in_char.value_handle) break;
             if (gatt_event_notification_get_value_length(packet) < sizeof(Controller_input_t)) break;
-            uint8_t before = p->input.buttons;
+            uint8_t before = p->input.buttons;   // for LOG_INPUTS: what changed
             memcpy(&p->input, gatt_event_notification_get_value(packet), sizeof(Controller_input_t));
-
-            // Debug: print each button that changed, same format as the controller
-            static const char *names[] = { "LEFT", "RIGHT", "JUMP", "CROUCH", "SHOOT" };
+#if LOG_INPUTS
+            // One line per button that changed, same format as the controller's logger
+            static const char *const names[] = { "LEFT", "RIGHT", "JUMP", "CROUCH", "SHOOT" };
             uint8_t changed = before ^ p->input.buttons;
             for (int i = 0; i < 5; i++) {
                 uint8_t mask = 1U << i;
                 if (!(changed & mask)) continue;
-                printf("[%7lu ms] P%d %-6s %s (held: 0x%02X)\n", (unsigned long)to_ms_since_boot(get_absolute_time()),
-                       (int)(p - players) + 1, names[i], (p->input.buttons & mask) ? "DOWN" : "UP  ", p->input.buttons);
+                printf("[%7lu ms] P%d %-6s %s   (held: 0x%02X)\n", (unsigned long)to_ms_since_boot(get_absolute_time()),
+                       (int)(p - players) + 1, names[i], (p->input.buttons & mask) ? "DOWN" : "up", p->input.buttons);
             }
+#endif
+            break;
+        }
+
+        // Send buffer freed up after send_led_on() found it full: retry the LED write
+        case GATT_EVENT_CAN_WRITE_WITHOUT_RESPONSE: {
+            player_t *p = player_by_con(gatt_event_can_write_without_response_get_handle(packet));
+            if (p && p->state == PS_READY && p->has_out) send_led_on(p);
             break;
         }
 
@@ -183,11 +226,7 @@ static void gatt_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet,
                 case PS_W4_CCCD:
                     p->state = PS_READY;
                     printf("P%d: ready\n", n);
-                    if (p->has_out) {                            // light the controller's LED
-                        Controller_output_t out = { .led = 1 };
-                        gatt_client_write_value_of_characteristic_without_response(
-                            p->con, p->out_char.value_handle, sizeof(out), (uint8_t *)&out);
-                    }
+                    if (p->has_out) send_led_on(p);              // light the controller's LED
                     break;
 
                 default:
@@ -240,12 +279,17 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             connecting = true;
             update_scanning();                  // stop scanning while we connect
             gap_connect(addr, type);
+
+            btstack_run_loop_set_timer_handler(&connect_timer, &connect_timeout);
+            btstack_run_loop_set_timer(&connect_timer, CONNECT_TIMEOUT_MS);
+            btstack_run_loop_add_timer(&connect_timer);
             break;
         }
 
         // Connection finished (successfully or not)
         case HCI_EVENT_META_GAP: {
             if (hci_event_gap_meta_get_subevent_code(packet) != GAP_SUBEVENT_LE_CONNECTION_COMPLETE) break;
+            btstack_run_loop_remove_timer(&connect_timer);   // connect resolved, no timeout needed
 
             player_t *p = NULL;                 // the slot we were connecting
             for (int i = 0; i < KA_MAX_PLAYERS; i++) {

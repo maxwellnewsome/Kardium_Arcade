@@ -31,6 +31,29 @@
 
 #define POLL_MS 2   // how often buttons are read
 
+// Button logger: prints every debounced press/release over USB serial.
+// Works with or without the console connected. Set to 0 to silence.
+#ifndef LOG_BUTTONS
+#define LOG_BUTTONS 1
+#endif
+
+#if LOG_BUTTONS
+static const char *const BTN_NAMES[PIN_AMOUNT] = { "LEFT", "RIGHT", "JUMP", "CROUCH", "SHOOT" };
+
+// changed = bits that flipped this poll, state = new button state
+static void log_buttons(uint8_t changed, uint8_t state)
+{
+    for (uint8_t i = 0U; i < PIN_AMOUNT; i++) {
+        uint8_t mask = 1U << i;
+        if (changed & mask) {
+            printf("[%7lu ms] %-6s %s   (held: 0x%02X)\n",
+                   (unsigned long)to_ms_since_boot(get_absolute_time()),
+                   BTN_NAMES[i], (state & mask) ? "DOWN" : "up", state);
+        }
+    }
+}
+#endif
+
 static uint32_t last_press_time[PIN_AMOUNT] = {0};
 
 // ---------------- State ----------------
@@ -84,6 +107,7 @@ static void poll_buttons(btstack_timer_source_t *ts)
     uint8_t now = read_buttons();
     uint32_t time_now = to_ms_since_boot(get_absolute_time());
     bool can_send = false;
+    uint8_t before = input.buttons;
     if (now != input.buttons) {           // only go through loop if anything changed
         for(uint8_t i = 0U; i < PIN_AMOUNT; i++){
             uint8_t mask = 1U << i;
@@ -94,12 +118,12 @@ static void poll_buttons(btstack_timer_source_t *ts)
                     last_press_time[i] = time_now;
                     input.buttons ^= mask; //flip bit
                     can_send = true; //only send on acceptable change
-                    static const char *names[] = { "LEFT", "RIGHT", "JUMP", "CROUCH", "SHOOT" };   //debug print
-                    printf("[%7lu ms] %-6s %s (held: 0x%02X)\n", (unsigned long)time_now, names[i],
-                           (input.buttons & mask) ? "DOWN" : "UP  ", input.buttons);
                 }
             }
         }
+#if LOG_BUTTONS
+        if(can_send) log_buttons(before ^ input.buttons, input.buttons);
+#endif
         if(can_send) request_send();
         can_send = false;
     }
@@ -196,6 +220,7 @@ int main(void)
     stdio_init_all();
     for (int i = 0; i < 200 && !stdio_usb_connected(); i++) sleep_ms(10);  // wait up to 2 s for serial
     buttons_init();
+    printf("controller P%d boot, buttons idle = 0x%02X (expect 0x00)\n", PLAYER_ID, read_buttons());
 
     // PHY + link layer: boot the CYW43439 (also hooks BTstack to it)
     if (cyw43_arch_init() != 0) {
