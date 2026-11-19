@@ -8,6 +8,7 @@
 #include "game_assets.h"
 
 void gfx_begin(uint8_t *fb);                 // set the buffer the calls below draw into
+uint8_t *gfx_set_target(uint8_t *buf);      // draw into buf instead; returns the previous target
 void gfx_clear(uint8_t color);
 void gfx_pixel(int x, int y, uint8_t color);
 void gfx_rect(int x, int y, int w, int h, uint8_t color);

@@ -80,6 +80,13 @@ void gfx_begin(uint8_t *fb)
     fb_ptr = fb;
 }
 
+uint8_t *gfx_set_target(uint8_t *buf)
+{
+    uint8_t *prev = fb_ptr;
+    fb_ptr = buf;
+    return prev;
+}
+
 void gfx_clear(uint8_t color)
 {
     memset(fb_ptr, color, W * H);
@@ -119,35 +126,47 @@ void gfx_image(const uint8_t *src, const uint8_t *lut)
     for (int i = 0; i < W * H; i++) fb_ptr[i] = lut[src[i]];
 }
 
-void gfx_blit(int x, int y, const sprite_t *s, bool flip, int scale, const uint8_t *lut)
+// Sprite drawing, shared by gfx_blit and gfx_blit_solid. Same result as drawing every
+// sprite pixel as a scale x scale gfx_rect, but clips each block once and writes the
+// bytes directly (no function call per pixel), which is several times faster.
+// solid >= 0: every opaque pixel becomes that color (outlines, flashes); -1: use the sprite's colors.
+static void blit(int x, int y, const sprite_t *s, bool flip, int scale, const uint8_t *lut, int solid)
 {
-    if (x >= W || y >= H || x + s->w * scale <= 0 || y + s->h * scale <= 0) return;
-    for (int r = 0; r < s->h; r++) {
-        int py = y + r * scale;
-        if (py >= H || py + scale <= 0) continue;
-        const uint8_t *row = &s->px[r * s->w];
-        for (int c = 0; c < s->w; c++) {
-            uint8_t color = row[c];
+    const int w = s->w, h = s->h;
+    if (x >= W || y >= H || x + w * scale <= 0 || y + h * scale <= 0) return;
+    for (int r = 0; r < h; r++) {
+        int y0 = y + r * scale, y1 = y0 + scale;      // screen rows for this sprite row
+        if (y1 <= 0) continue;
+        if (y0 >= H) break;
+        if (y0 < 0) y0 = 0;
+        if (y1 > H) y1 = H;
+        const uint8_t *row = &s->px[r * w];
+        for (int k = 0; k < w; k++) {                 // k = screen column, left to right
+            uint8_t color = row[flip ? (w - 1 - k) : k];
             if (color == SPR_TRANSPARENT) continue;
-            if (lut) color = lut[color];
-            int px = x + (flip ? (s->w - 1 - c) : c) * scale;
-            if (scale == 1) gfx_pixel(px, py, color);
-            else            gfx_rect(px, py, scale, scale, color);
+            if (solid >= 0)  color = (uint8_t)solid;
+            else if (lut)    color = lut[color];
+            int x0 = x + k * scale, x1 = x0 + scale;  // screen columns for this pixel
+            if (x1 <= 0) continue;
+            if (x0 >= W) break;
+            if (x0 < 0) x0 = 0;
+            if (x1 > W) x1 = W;
+            for (int yy = y0; yy < y1; yy++) {
+                uint8_t *p = &fb_ptr[yy * W];
+                for (int xx = x0; xx < x1; xx++) p[xx] = color;
+            }
         }
     }
 }
 
+void gfx_blit(int x, int y, const sprite_t *s, bool flip, int scale, const uint8_t *lut)
+{
+    blit(x, y, s, flip, scale, lut, -1);
+}
+
 void gfx_blit_solid(int x, int y, const sprite_t *s, bool flip, int scale, uint8_t color)
 {
-    for (int r = 0; r < s->h; r++) {
-        const uint8_t *row = &s->px[r * s->w];
-        for (int c = 0; c < s->w; c++) {
-            if (row[c] == SPR_TRANSPARENT) continue;
-            int px = x + (flip ? (s->w - 1 - c) : c) * scale;
-            if (scale == 1) gfx_pixel(px, y + r, color);
-            else            gfx_rect(px, y + r * scale, scale, scale, color);
-        }
-    }
+    blit(x, y, s, flip, scale, NULL, color);
 }
 
 int gfx_text_width(const char *s, int scale)

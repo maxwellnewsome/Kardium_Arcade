@@ -12,3 +12,5 @@
 void display_init(void); //initialize dvi etc
 uint8_t *display_back_buffer(void); //returns pointer to back buffer, where software writes display into
 void display_swap(void); //swaps back buffer with front buffer (where front buffer is used for what is currently displayed)
+void display_stats(uint32_t *frames, uint32_t *irq_us);   // TEMP: frames scanned out, us spent in the display IRQ (since boot)
+void display_debug(void);   // TEMP: prints measured clocks, HSTX FIFO overflow flag, DMA pacing

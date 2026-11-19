@@ -15,7 +15,12 @@ target_link_libraries(console
         pico_btstack_cyw43       # HCI transport between the chips
         hardware_pwm             # buzzers (sound.c)
         hardware_dma             # display scanout
+        pico_multicore           # display IRQ runs on core 1
 )
+
+# Core 1 (display) runs only from RAM after init, so BTstack's flash writes on core 0
+# don't need to pause it (pausing it would break the video signal). See display.c.
+target_compile_definitions(console PRIVATE PICO_FLASH_ASSUME_CORE1_SAFE=1)
 
 target_compile_options(console    PRIVATE -Wall -Wextra)
 target_include_directories(console PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_SOURCE_DIR})

@@ -31,3 +31,4 @@ typedef enum {
 void sound_init(void);          // firmware only: once at startup, after set_sys_clock_khz()
 void sound_play(sfx_t s);       // start a one-shot effect
 void sound_music(music_t m);    // change the background track (same track again = no restart)
+void sound_heartbeat(void);     // TEMP: one short beep (only does anything while SOUND_HEARTBEAT is 1)

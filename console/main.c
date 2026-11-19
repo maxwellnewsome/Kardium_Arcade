@@ -23,6 +23,10 @@
 #include "display.h"
 #include "game.h"
 #include "sound.h"
+#include "game_gfx.h"      // TEMP: draw benchmark
+#include "game_art.h"
+#include "game_stages.h"
+#include "game_colors.h"
 
 // ---------------- Per-player state ----------------
 typedef enum {
@@ -253,7 +257,10 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
         case BTSTACK_EVENT_STATE:
             if (btstack_event_state_get_state(packet) != HCI_STATE_WORKING) break;
             // Scan: passive, interval = window = 48 * 0.625 ms = 30 ms (listen continuously)
-            gap_set_scan_parameters(0, 48, 48);
+            // Passive scan 20 ms out of every 100 ms (units of 0.625 ms). Scanning 100% of the time
+            // made the radio process every nearby BLE advert and stole a big share of the CPU.
+            // Controllers advertise every 100 ms, so they are still found within about a second.
+            gap_set_scan_parameters(0, 160, 32);
             // Connections we create: 7.5-15 ms interval (6-12 * 1.25 ms), latency 0, timeout 2 s (200 * 10 ms)
             gap_set_connection_parameters(0x0060, 0x0030, 6, 12, 0, 200, 0, 0);
             printf("scanning for controllers\n");
@@ -364,6 +371,32 @@ static void __unused draw_test_pattern(uint8_t *fb)
     }
 }
 
+// ---------------- TEMP: draw benchmark ----------------
+
+// Times each kind of drawing once, into the back buffer, and prints microseconds.
+// Runs at boot with the display IRQ already going, so the numbers match the real game.
+static void bench_draw(void)
+{
+    uint8_t *fb = display_back_buffer();
+    gfx_begin(fb);
+    uint32_t t;
+#define BENCH(label, code) do { t = time_us_32(); code; \
+        printf("  %-34s %7lu us\n", label, (unsigned long)(time_us_32() - t)); } while (0)
+
+    display_debug();                         // TEMP: measured clocks + HSTX/DMA state
+    printf("draw benchmark (budget for a whole frame: 16667 us):\n");
+    BENCH("memset 76.8 KB in RAM (gfx_clear)",  gfx_clear(0));
+    BENCH("background copy from flash",         stage_draw(STAGE_ATRIUM, 0, NULL));
+    BENCH("background copy again (cache warm)", stage_draw(STAGE_ATRIUM, 0, NULL));
+    BENCH("background + dim LUT",               stage_draw(STAGE_ATRIUM, 0, art_lut_dim(2)));
+    BENCH("one fighter at 4x",                  art_draw_fighter(160, 200, 0, ANIM_IDLE, false, FIGHTER_NORMAL, COL_OUTLINE, 4));
+    BENCH("one fighter at 1x",                  art_draw_fighter(160, 200, 0, ANIM_IDLE, false, FIGHTER_NORMAL, COL_OUTLINE, 1));
+    BENCH("16 chars of text, scale 2",          gfx_text(10, 10, "PRESS ANY BUTTON", COL_WHITE, 2));
+    BENCH("whole game_draw (title screen)",     game_draw(fb));
+    BENCH("whole game_draw again",              game_draw(fb));
+#undef BENCH
+}
+
 // ---------------- main ----------------
 
 int main(void)
@@ -386,9 +419,15 @@ int main(void)
     stdio_init_all();   // console prints over USB serial (see console/CMakeLists.txt)
     for (int i = 0; i < 200 && !stdio_usb_connected(); i++) sleep_ms(10);  // wait up to 2 s for the serial monitor
 
+    printf("\nKardium Arcade console booting\n");
+
     sound_init();       // buzzers on GP20/21/22/26/27, played from a 2 ms timer in the background
 
-    display_init();     // start DVI output (runs in the background from the DMA IRQ)
+    // DVI output runs on core 1 (its DMA IRQ has that core to itself, see display.c).
+    // Start it BEFORE the radio: once BTstack runs it may write flash at any time, and core 1
+    // must already be running from RAM by then.
+    display_init();
+    printf("display running on core 1\n");
 
     for (int i = 0; i < KA_MAX_PLAYERS; i++) players[i].con = HCI_CON_HANDLE_INVALID;
 
@@ -406,13 +445,55 @@ int main(void)
     hci_event_cb.callback = &packet_handler;
     hci_add_event_handler(&hci_event_cb);
 
+    // TEMP experiment: 1 = Bluetooth never turns on (no scanning, no controllers).
+    // Compare the "draw" time printed below with it 1 and 0 to see if BLE scanning is what slows drawing.
+#define TEST_BLE_OFF 0
+#if !TEST_BLE_OFF
     hci_power_control(HCI_POWER_ON);
+#else
+    printf("TEST: Bluetooth left off\n");
+#endif
+
+    printf("radio started, entering game loop\n");
 
     // Game loop. BTstack (radio) and the display IRQ keep running in the background.
     game_init();
+    uint32_t frame = 0;
+    uint32_t t_update = 0, t_draw = 0, t_swap = 0, n = 0;   // TEMP: profiling, microseconds
+    uint32_t last_us = time_us_32(), last_frames = 0, last_irq = 0;
     while (true) {
+        uint32_t t0 = time_us_32();
         game_update();                       // reads both controllers via console_get_input()
+        uint32_t t1 = time_us_32();
         game_draw(display_back_buffer());    // draws the whole frame into the back buffer
+        uint32_t t2 = time_us_32();
         display_swap();                      // waits for vblank, shows it -> 60 fps
+        uint32_t t3 = time_us_32();
+        t_update += t1 - t0;  t_draw += t2 - t1;  t_swap += t3 - t2;  n++;
+
+        // TEMP heartbeat: beep now, then every 600 frames (10 s at 60 fps).
+        // Steady beeps = game loop + display timing running. See SOUND_HEARTBEAT in sound.c.
+        if (frame % 600 == 0) sound_heartbeat();
+
+        // TEMP: once per 60 frames, print average time per frame for each part.
+        // At 60 fps: update + draw must be under 16667 us; swap = time left waiting for vblank.
+        if (frame % 60 == 0) {
+            printf("[%7lu ms] frame %lu  update %lu us  draw %lu us  swap-wait %lu us\n",
+                   (unsigned long)to_ms_since_boot(get_absolute_time()), (unsigned long)frame,
+                   (unsigned long)(t_update / n), (unsigned long)(t_draw / n), (unsigned long)(t_swap / n));
+            t_update = t_draw = t_swap = n = 0;
+
+            // Display health: scanout should be 60 Hz, and the IRQ should use a small % of the CPU
+            uint32_t now_us = time_us_32(), frames, irq_us;
+            display_stats(&frames, &irq_us);
+            uint32_t span = now_us - last_us;
+            printf("           display %lu.%lu Hz   display IRQ uses %lu%% of core 1\n",
+                   (unsigned long)((frames - last_frames) * 1000000ull / span),
+                   (unsigned long)((frames - last_frames) * 10000000ull / span % 10),
+                   (unsigned long)((irq_us - last_irq) * 100ull / span));
+            last_us = now_us;  last_frames = frames;  last_irq = irq_us;
+        }
+        if (frame % 600 == 300) bench_draw();   // TEMP: draw benchmark every 10 s (first one ~5 s after boot)
+        frame++;
     }
 }

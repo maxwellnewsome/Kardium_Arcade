@@ -16,6 +16,11 @@
 
 #define TICK_MS 2
 
+// TEMP: 1 = all game sounds and music muted; only sound_heartbeat() beeps.
+// main.c calls it every 600 frames (10 s at 60 fps) to show the game loop is alive.
+// Set to 0 to get the normal game sounds back.
+#define SOUND_HEARTBEAT 1
+
 // Wiring for each: GPIO -> 100 ohm -> buzzer -> GND.
 //   GP20 = pin 26, GP21 = pin 27, GP22 = pin 29, GP26 = pin 31, GP27 = pin 32. GND = pin 28 or 33.
 static const uint buzzer_pins[] = { 20, 21, 22, 26, 27 };
@@ -105,6 +110,10 @@ static music_t music_current = MUSIC_NONE;          // game side: last track ask
 
 void sound_play(sfx_t s)
 {
+#if SOUND_HEARTBEAT
+    (void)s;
+    return;                             // muted for the heartbeat test
+#endif
     const sound_t *want = &sfx_table[s];
     const sound_t *pending = sfx_req;
     if (!pending || want->prio >= pending->prio) sfx_req = want;   // two in one frame: keep the important one
@@ -112,9 +121,24 @@ void sound_play(sfx_t s)
 
 void sound_music(music_t m)
 {
+#if SOUND_HEARTBEAT
+    (void)m;
+    return;                             // muted for the heartbeat test
+#endif
     if (m == music_current) return;     // already playing: keep going, don't restart
     music_current = m;
     music_req = (uint8_t)m;
+}
+
+// TEMP heartbeat: one 1 kHz beep, 150 ms
+static const seg_t beep[] = { NOTE(1000, 150) };
+static const sound_t beep_sound = SOUND(beep, 255, false);
+
+void sound_heartbeat(void)
+{
+#if SOUND_HEARTBEAT
+    sfx_req = &beep_sound;
+#endif
 }
 
 // ---------------- Player (timer side) ----------------
