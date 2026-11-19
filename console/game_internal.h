@@ -54,6 +54,7 @@ uint32_t game_rand(void);
 bool     input_connected(int p);
 uint8_t  input_held(int p);          // BTN_* bits held this frame (0 if disconnected)
 uint8_t  input_pressed(int p);       // BTN_* bits that went down this frame
+bool     input_is_cpu(int p);        // slot is played by the CPU (only one controller connected)
 
 // ---------------- game_fight.c ----------------
 void fighter_reset(fighter_t *f, int feet_x, int feet_y, int8_t facing);
@@ -66,3 +67,4 @@ bool fight_finished(void);           // match decided and the last round banner 
 int  fight_winner(void);             // -1 until decided
 int  fight_round_wins(int p);
 int  fight_stage(void);
+uint8_t fight_cpu_input(int p);      // BTN_* bits the CPU holds this frame for player slot p

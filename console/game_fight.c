@@ -5,6 +5,7 @@
 // If either controller disconnects during INTRO or PLAY the fight pauses until it's back.
 
 #include <stdio.h>
+#include <string.h>
 #include "display.h"
 #include "game_art.h"
 #include "game_colors.h"
@@ -232,6 +233,192 @@ static void update_bullets(bool hits_enabled)
     }
 }
 
+// ---------------- CPU opponent ----------------
+// Plays an empty player slot by producing button bits, exactly like a controller would.
+// It sees where the human was CPU_REACT_FRAMES ago (human-like reaction time), climbs or
+// drops to the human's level (bullets fly straight across), keeps a mid-range distance,
+// shoots when a shot would connect, and jumps over some of the incoming bullets.
+//
+// Difficulty knobs: raise REACT / lower DODGE / lower SHOOT to make it easier.
+#define CPU_REACT_FRAMES   10   // how stale the CPU's view of the human is (~0.17 s)
+#define CPU_DODGE_CHANCE   55   // % of incoming bullets it tries to jump over
+#define CPU_DODGE_FRAMES   12   // starts its dodge jump when the bullet is this many frames away
+#define CPU_SHOOT_CHANCE   20   // % per frame it pulls the trigger once lined up (adds hesitation)
+#define CPU_IDLE_PERMILLE  4    // per-mille chance per frame to hesitate briefly
+#define CPU_NEAR           48   // px: closer than this, back off
+#define CPU_FAR            130  // px: farther than this, close in
+#define CPU_LEVEL_TOL      10   // px: feet this close in height = same level
+#define CPU_MAX_CLIMB      60   // px: highest platform it will try to jump onto (apex is ~68)
+
+typedef struct {
+    int16_t  hist_x[CPU_REACT_FRAMES], hist_y[CPU_REACT_FRAMES];   // opponent feet, ring buffer
+    uint8_t  hist_pos, hist_count;
+    uint8_t  jump_hold;                 // frames left holding JUMP
+    uint8_t  idle;                      // frames left hesitating
+    uint8_t  wander;                    // frames left on a random strafe
+    int8_t   wander_dir;
+    uint8_t  stuck;                     // frames trying to climb without getting there
+    uint8_t  dodge[MAX_BULLETS];        // 0 = not judged yet, 1 = dodge it, 2 = ignore it
+    uint8_t  last_held;                 // what we returned last frame (a jump needs a fresh press)
+} cpu_t;
+
+static cpu_t CPU[NUM_PLAYERS];
+
+static void cpu_reset(void)
+{
+    memset(CPU, 0, sizeof CPU);
+}
+
+static int cpu_rand(int n) { return (int)(game_rand() % (uint32_t)n); }
+
+// Would a bullet fired by f right now pass through a fighter whose feet are at target_feet_y?
+static bool shot_lines_up(const fighter_t *f, int character, int target_feet_y)
+{
+    const sprite_t *proj = &g_char_art[character].projectile;
+    int mx, my;
+    muzzle_point(f, character, &mx, &my);
+    int top = my - proj->h / 2 + 1, h = proj->h - 2;
+    int ty = target_feet_y - PLAYER_H;
+    return top < ty + PLAYER_H && ty < top + h;
+}
+
+// Best one-way platform to jump onto when the opponent is above us, or NULL
+static const platform_t *cpu_pick_platform(const stage_t *s, int mx, int my, int ox, int oy)
+{
+    const platform_t *best = NULL;
+    int best_score = 0;
+    for (int i = 1; i < s->num_plats; i++) {
+        const platform_t *pl = &s->plats[i];
+        int rise = my - pl->y;
+        if (rise < 6 || rise > CPU_MAX_CLIMB) continue;      // not above us, or out of reach
+        if (pl->y < oy - CPU_LEVEL_TOL) continue;             // would overshoot the opponent
+        int cx = pl->x + pl->w / 2;
+        int score = (cx > ox ? cx - ox : ox - cx) + (cx > mx ? cx - mx : mx - cx) / 2;
+        if (!best || score < best_score) { best = pl; best_score = score; }
+    }
+    return best;
+}
+
+static uint8_t cpu_think(int p);
+
+uint8_t fight_cpu_input(int p)
+{
+    uint8_t held = cpu_think(p);
+    CPU[p].last_held = held;
+    return held;
+}
+
+static uint8_t cpu_think(int p)
+{
+    fighter_t *me = &F.f[p];
+    const fighter_t *op = &F.f[1 - p];
+    cpu_t *c = &CPU[p];
+
+    // Remember where the opponent is; act on where they were CPU_REACT_FRAMES ago
+    int ox = FROM_FP(op->x) + PLAYER_W / 2, oy = FROM_FP(op->y);
+    if (c->hist_count == CPU_REACT_FRAMES) {
+        int16_t old_x = c->hist_x[c->hist_pos], old_y = c->hist_y[c->hist_pos];
+        c->hist_x[c->hist_pos] = (int16_t)ox;
+        c->hist_y[c->hist_pos] = (int16_t)oy;
+        ox = old_x;
+        oy = old_y;
+    } else {
+        c->hist_x[c->hist_pos] = (int16_t)ox;
+        c->hist_y[c->hist_pos] = (int16_t)oy;
+        c->hist_count++;
+    }
+    c->hist_pos = (uint8_t)((c->hist_pos + 1) % CPU_REACT_FRAMES);
+
+    if (F.phase != FS_PLAY || F.paused || me->hp == 0) return 0;
+
+    const stage_t *s = &g_stages[F.stage];
+    int mx = feet_x(me), my = FROM_FP(me->y);
+    int to_op = ox >= mx ? 1 : -1;
+    uint8_t held = 0;
+    int move = 0;
+
+    // Keep holding a jump we started (full height), then release so the next one registers.
+    // A new jump can't start the frame after JUMP was held: it wouldn't count as a press.
+    bool jumping = c->jump_hold > 0 || (c->last_held & BTN_JUMP);
+    if (c->jump_hold) { c->jump_hold--; held |= BTN_JUMP; }
+
+    // Dodge: jump over bullets that will hit us. Each bullet is judged once.
+    for (int i = 0; i < MAX_BULLETS; i++) {
+        const bullet_t *b = &F.bullets[i];
+        if (!b->active || b->owner == p) { c->dodge[i] = 0; continue; }
+        const sprite_t *proj = &g_char_art[F.chars[b->owner]].projectile;
+        int bx = b->vx > 0 ? b->x + proj->w : b->x;          // leading edge
+        int gap = b->vx > 0 ? FROM_FP(me->x) - bx : bx - (FROM_FP(me->x) + PLAYER_W);
+        if (gap < 0) continue;                                // already past us
+        int ty = my - PLAYER_H;
+        if (!(b->y + 1 < ty + PLAYER_H && ty < b->y + proj->h - 1)) continue;   // won't hit our height
+        int frames = gap / BULLET_SPEED;
+        if (frames > CPU_DODGE_FRAMES) continue;
+        if (!c->dodge[i]) c->dodge[i] = cpu_rand(100) < CPU_DODGE_CHANCE ? 1 : 2;
+        if (c->dodge[i] == 1 && me->on_ground && !jumping && !me->invuln) {
+            c->jump_hold = 16;
+            held |= BTN_JUMP;
+            jumping = true;
+        }
+    }
+
+    // Occasional hesitation, like a human thinking
+    if (c->idle) { c->idle--; return held; }
+    if (cpu_rand(1000) < CPU_IDLE_PERMILLE) c->idle = (uint8_t)(10 + cpu_rand(20));
+
+    int dy = oy - my;                                         // > 0: opponent is below us
+    if (dy < -CPU_LEVEL_TOL) {
+        // Opponent above: get under a reachable platform and jump onto it
+        const platform_t *pl = cpu_pick_platform(s, mx, my, ox, oy);
+        if (pl) {
+            int lo = pl->x + 6, hi = pl->x + pl->w - 6;
+            int target = mx < lo ? lo : (mx > hi ? hi : mx);
+            if (target > mx + 2) move = 1; else if (target < mx - 2) move = -1;
+            if (me->on_ground && !jumping && mx > pl->x - 8 && mx < pl->x + pl->w + 8) {
+                c->jump_hold = 22;
+                held |= BTN_JUMP;
+                jumping = true;
+            }
+        } else {
+            move = to_op;
+        }
+        if (me->on_ground && ++c->stuck > 120) {              // not getting anywhere: shake it up
+            c->stuck = 0;
+            c->wander = 30;
+            c->wander_dir = (int8_t)(cpu_rand(2) ? 1 : -1);
+        }
+    } else if (dy > CPU_LEVEL_TOL) {
+        // Opponent below: drop through this platform, drift toward them
+        c->stuck = 0;
+        if (me->on_ground && !me->on_solid) held |= BTN_CROUCH;
+        int ad = ox > mx ? ox - mx : mx - ox;
+        if (ad > CPU_NEAR) move = to_op;
+    } else {
+        // Same level: hold a mid-range spacing, strafe a little so we're not a sitting duck
+        c->stuck = 0;
+        int ad = ox > mx ? ox - mx : mx - ox;
+        bool wall_behind = (to_op > 0 && mx < 24) || (to_op < 0 && mx > DISPLAY_WIDTH - 24);
+        if (ad < CPU_NEAR && !wall_behind)  move = -to_op;
+        else if (ad > CPU_FAR)              move = to_op;
+        else if (!c->wander && cpu_rand(100) < 3) {
+            c->wander = (uint8_t)(8 + cpu_rand(16));
+            c->wander_dir = (int8_t)(cpu_rand(2) ? 1 : -1);
+        }
+    }
+    if (c->wander) { c->wander--; move = c->wander_dir; }
+
+    // Shoot when lined up and ready; turn to face them first if needed
+    if (me->cooldown == 0 && op->hp && op->invuln < 6 && shot_lines_up(me, F.chars[p], oy)
+        && cpu_rand(100) < CPU_SHOOT_CHANCE) {
+        held |= BTN_SHOOT;
+        if (me->facing != to_op) move = to_op;
+    }
+
+    if (move > 0) held |= BTN_RIGHT;
+    if (move < 0) held |= BTN_LEFT;
+    return held;
+}
+
 // ---------------- Round flow ----------------
 
 static void start_round(void)
@@ -243,6 +430,7 @@ static void start_round(void)
     for (int i = 0; i < MAX_SPARKS; i++)  F.sparks[i].life = 0;
     F.phase = FS_INTRO;
     F.timer = 0;
+    cpu_reset();
     sound_play(SFX_ROUND);
 }
 
@@ -365,7 +553,7 @@ static void draw_fighter(int p)
     // Player tag above the head
     const sprite_t *s = &g_char_art[F.chars[p]].frames[fighter_anim(f)];
     int ty = fy - s->h - 10;
-    gfx_text_centered_shadow(fx, ty, p == 0 ? "P1" : "P2", player_color(p), COL_TEXT_SHADOW, 1);
+    gfx_text_centered_shadow(fx, ty, input_is_cpu(p) ? "CPU" : p == 0 ? "P1" : "P2", player_color(p), COL_TEXT_SHADOW, 1);
 }
 
 static void draw_bullets(void)
@@ -485,7 +673,8 @@ void fight_draw(void)
                 draw_banner("DRAW!", COL_HIGHLIGHT, "ROUND REPLAYS", COL_TEXT);
             } else {
                 char l1[24], l2[24];
-                if (F.mirror) snprintf(l1, sizeof l1, "PLAYER %d", F.round_winner + 1);
+                if (input_is_cpu(F.round_winner)) snprintf(l1, sizeof l1, "CPU");
+                else if (F.mirror) snprintf(l1, sizeof l1, "PLAYER %d", F.round_winner + 1);
                 else          snprintf(l1, sizeof l1, "%s", g_characters[F.chars[F.round_winner]].name);
                 snprintf(l2, sizeof l2, "WINS ROUND %d", F.round);
                 draw_banner(l1, player_color(F.round_winner), l2, COL_TEXT);

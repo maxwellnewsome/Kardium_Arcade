@@ -47,7 +47,9 @@ static struct {
     uint32_t     rng;
 
     // input
-    bool         connected[NUM_PLAYERS];
+    bool         connected[NUM_PLAYERS];   // slot is playable: a real controller OR the CPU
+    bool         real[NUM_PLAYERS];        // a real controller is connected to this slot
+    bool         cpu[NUM_PLAYERS];         // slot is played by the CPU
     uint8_t      held[NUM_PLAYERS];
     uint8_t      prev[NUM_PLAYERS];
 
@@ -81,6 +83,7 @@ uint32_t game_rand(void)
 bool    input_connected(int p) { return G.connected[p]; }
 uint8_t input_held(int p)      { return G.held[p]; }
 uint8_t input_pressed(int p)   { return G.held[p] & (uint8_t)~G.prev[p]; }
+bool    input_is_cpu(int p)    { return G.cpu[p]; }
 
 static uint8_t any_pressed(void)
 {
@@ -94,16 +97,24 @@ static bool both_connected(void)
     return G.connected[0] && G.connected[1];
 }
 
+// With only one controller connected, the CPU plays the empty slot. If the second
+// controller connects, it takes that slot over from the CPU.
 static void read_inputs(void)
 {
+    Controller_input_t in[NUM_PLAYERS] = {0};
     for (int p = 0; p < NUM_PLAYERS; p++) {
-        Controller_input_t in = {0};
-        bool was_connected = G.connected[p];
+        bool was_real = G.real[p];
         G.prev[p] = G.held[p];
-        G.connected[p] = console_get_input(p, &in);
-        if (G.connected[p] != was_connected) sound_play(G.connected[p] ? SFX_CONNECT : SFX_DISCONNECT);
-        G.held[p] = G.connected[p] ? (in.buttons & BTN_ANY) : 0;
-        if (in.buttons) G.rng ^= (uint32_t)in.buttons << ((G.frame & 7) * 4);   // stir in human timing
+        G.real[p] = console_get_input(p, &in[p]);
+        if (G.real[p] != was_real) sound_play(G.real[p] ? SFX_CONNECT : SFX_DISCONNECT);
+        if (in[p].buttons) G.rng ^= (uint32_t)in[p].buttons << ((G.frame & 7) * 4);   // stir in human timing
+    }
+    for (int p = 0; p < NUM_PLAYERS; p++) {
+        G.cpu[p] = !G.real[p] && G.real[1 - p];
+        G.connected[p] = G.real[p] || G.cpu[p];
+        if (G.real[p])                           G.held[p] = in[p].buttons & BTN_ANY;
+        else if (G.cpu[p] && G.state == GS_FIGHT) G.held[p] = fight_cpu_input(p) & BTN_ANY;
+        else                                     G.held[p] = 0;   // CPU presses nothing in menus
     }
 }
 
@@ -165,6 +176,19 @@ static void update_char_select(void)
         if (pr & BTN_RIGHT) { G.cursor[p] = (G.cursor[p] + 1) % NUM_CHARACTERS; sound_play(SFX_BLIP); }
         if (pr & BTN_CONFIRM) { G.ready[p] = true; sound_play(SFX_CONFIRM); }
         if (pr & BTN_CROUCH) { sound_play(SFX_BACK); enter(GS_TITLE); return; }
+    }
+
+    // CPU picks a random fighter once the human locks in, and un-readies if they back out
+    for (int p = 0; p < NUM_PLAYERS; p++) {
+        if (!G.cpu[p]) continue;
+        bool human_ready = G.ready[1 - p];
+        if (human_ready && !G.ready[p]) {
+            G.cursor[p] = (int)(game_rand() % NUM_CHARACTERS);
+            G.ready[p] = true;
+            sound_play(SFX_CONFIRM);
+        } else if (!human_ready) {
+            G.ready[p] = false;
+        }
     }
 
     if (G.ready[0] && G.ready[1]) {
@@ -264,7 +288,7 @@ static void draw_controller_status(int y)
     for (int p = 0; p < NUM_PLAYERS; p++) {
         int cx = p == 0 ? 80 : 240;
         char buf[24];
-        snprintf(buf, sizeof buf, "P%d %s", p + 1, G.connected[p] ? "CONNECTED" : "SEARCHING...");
+        snprintf(buf, sizeof buf, "P%d %s", p + 1, G.cpu[p] ? "CPU" : G.connected[p] ? "CONNECTED" : "SEARCHING...");
         int w = gfx_text_width(buf, 1) + 14;
         panel(cx - w / 2, y - 3, w, 13, COL_SLATE);
         gfx_rect(cx - w / 2 + 3, y + 1, 4, 4, G.connected[p] ? COL_READY : COL_TEXT_DIM);
@@ -310,8 +334,15 @@ static void draw_select_panel(int p)
     panel(x0, y0, w, h, G.ready[p] ? COL_READY : pc);
 
     char buf[24];
-    snprintf(buf, sizeof buf, "PLAYER %d", p + 1);
+    if (G.cpu[p]) snprintf(buf, sizeof buf, "CPU");
+    else          snprintf(buf, sizeof buf, "PLAYER %d", p + 1);
     gfx_text(x0 + 6, y0 + 6, buf, pc, 1);
+
+    if (G.cpu[p] && !G.ready[p]) {
+        gfx_text_centered(x0 + w / 2, y0 + 56, "CPU PICKS", COL_TEXT_DIM, 2);
+        gfx_text_centered(x0 + w / 2, y0 + 76, "AFTER YOU", COL_TEXT_DIM, 2);
+        return;
+    }
 
     if (!G.connected[p]) {
         gfx_text_centered(x0 + w / 2, y0 + 56, "CONNECT", COL_TEXT_DIM, 2);
@@ -339,7 +370,7 @@ static void draw_select_panel(int p)
 
     if (G.ready[p]) {
         gfx_text(ix, y0 + 108, "READY!", COL_READY, 2);
-        gfx_text(ix, y0 + 128, "CROUCH: UNDO", COL_TEXT_DIM, 1);
+        if (!G.cpu[p]) gfx_text(ix, y0 + 128, "CROUCH: UNDO", COL_TEXT_DIM, 1);
     } else {
         gfx_text(ix, y0 + 104, "< >  PICK", COL_TEXT_DIM, 1);
         if (blink(24)) gfx_text(ix, y0 + 116, "SHOOT: LOCK IN", COL_HIGHLIGHT, 1);
@@ -454,7 +485,8 @@ static void draw_victory(void)
     }
 
     char buf[24];
-    if (G.cursor[0] == G.cursor[1]) snprintf(buf, sizeof buf, "PLAYER %d WINS!", w + 1);
+    if (G.cpu[w])                   snprintf(buf, sizeof buf, "CPU WINS!");
+    else if (G.cursor[0] == G.cursor[1]) snprintf(buf, sizeof buf, "PLAYER %d WINS!", w + 1);
     else                            snprintf(buf, sizeof buf, "%s WINS!", g_characters[c].name);
     panel(0, 6, DISPLAY_WIDTH, 34, COL_KARDIUM_RED);
     gfx_text_centered_shadow(DISPLAY_WIDTH / 2, 14, buf, pc, COL_TEXT_SHADOW, 3);
